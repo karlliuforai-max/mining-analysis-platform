@@ -1,0 +1,94 @@
+from __future__ import annotations
+
+import html
+from pathlib import Path
+
+try:
+    from .db import REPORT_DIR, connect, new_id, now
+except ImportError:
+    from db import REPORT_DIR, connect, new_id, now
+
+
+def esc(value: object) -> str:
+    return html.escape("" if value is None else str(value))
+
+
+def generate_summary_report(project_id: str) -> dict[str, str]:
+    with connect() as conn:
+        project = conn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
+        if not project:
+            raise ValueError("项目不存在")
+        files = conn.execute("SELECT * FROM project_files WHERE project_id = ? ORDER BY created_at", (project_id,)).fetchall()
+        fields = conn.execute("SELECT * FROM extracted_fields WHERE project_id = ? ORDER BY module, field_label", (project_id,)).fetchall()
+        resources = conn.execute("SELECT * FROM resource_items WHERE project_id = ? ORDER BY mineral_name, resource_category", (project_id,)).fetchall()
+        risks = conn.execute("SELECT * FROM risks WHERE project_id = ? ORDER BY CASE level WHEN '高' THEN 1 WHEN '中' THEN 2 WHEN '低' THEN 3 ELSE 4 END", (project_id,)).fetchall()
+        notices = conn.execute("SELECT * FROM auction_notices WHERE project_id = ? ORDER BY created_at DESC", (project_id,)).fetchall()
+
+    project_dir = REPORT_DIR / project_id
+    project_dir.mkdir(parents=True, exist_ok=True)
+    report_id = new_id("report")
+    path = project_dir / f"{report_id}.html"
+    generated_at = now()
+    html_text = f"""<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>{esc(project['name'])} - 系统分析摘要</title>
+  <style>
+    body {{ font-family: "Microsoft YaHei", Arial, sans-serif; margin: 32px; color: #1f2933; }}
+    h1 {{ font-size: 24px; margin-bottom: 8px; }}
+    h2 {{ font-size: 17px; margin-top: 28px; border-bottom: 1px solid #d8dee6; padding-bottom: 6px; }}
+    table {{ width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 13px; }}
+    th, td {{ border: 1px solid #d8dee6; padding: 8px; vertical-align: top; }}
+    th {{ background: #f3f6f8; text-align: left; }}
+    .meta {{ color: #64748b; font-size: 12px; }}
+    .risk-high {{ color: #b42318; font-weight: 700; }}
+    .risk-mid {{ color: #b54708; font-weight: 700; }}
+    @media print {{ body {{ margin: 16mm; }} }}
+  </style>
+</head>
+<body>
+  <h1>{esc(project['name'])} - 系统分析摘要</h1>
+  <div class="meta">生成时间：{esc(generated_at)}</div>
+
+  <h2>项目基础信息</h2>
+  <table>
+    <tr><th>矿山/矿权</th><td>{esc(project['mine_name'])}</td><th>矿种</th><td>{esc(project['mineral_type'])}</td></tr>
+    <tr><th>矿权类型</th><td>{esc(project['right_type'])}</td><th>位置</th><td>{esc(project['location'])}</td></tr>
+    <tr><th>面积</th><td>{esc(project['area'])}</td><th>风险等级</th><td>{esc(project['risk_level'])}</td></tr>
+    <tr><th>资源量摘要</th><td colspan="3">{esc(project['resource_summary'])}</td></tr>
+  </table>
+
+  <h2>资料清单</h2>
+  <table><tr><th>文件名</th><th>类型</th><th>解析状态</th><th>页数</th></tr>
+    {''.join(f"<tr><td>{esc(row['file_name'])}</td><td>{esc(row['document_type'])}</td><td>{esc(row['parse_status'])}</td><td>{esc(row['page_count'])}</td></tr>" for row in files)}
+  </table>
+
+  <h2>结构化字段</h2>
+  <table><tr><th>模块</th><th>字段</th><th>采用值</th><th>置信度</th></tr>
+    {''.join(f"<tr><td>{esc(row['module'])}</td><td>{esc(row['field_label'])}</td><td>{esc(row['final_value'])}</td><td>{esc(row['confidence'])}</td></tr>" for row in fields)}
+  </table>
+
+  <h2>资源量</h2>
+  <table><tr><th>矿种</th><th>类别</th><th>编码</th><th>矿石量</th><th>金属/矿物量</th><th>品位</th><th>口径</th></tr>
+    {''.join(f"<tr><td>{esc(row['mineral_name'])}</td><td>{esc(row['resource_category'])}</td><td>{esc(row['resource_code'])}</td><td>{esc(row['ore_amount'])}</td><td>{esc(row['metal_amount'] or row['mineral_amount'])}</td><td>{esc(row['grade'])}</td><td>{esc(row['data_scope'])}</td></tr>" for row in resources)}
+  </table>
+
+  <h2>风险预警</h2>
+  <table><tr><th>等级</th><th>类型</th><th>标题</th><th>说明</th><th>建议</th></tr>
+    {''.join(f"<tr><td>{esc(row['level'])}</td><td>{esc(row['risk_type'])}</td><td>{esc(row['title'])}</td><td>{esc(row['description'])}</td><td>{esc(row['suggestion'])}</td></tr>" for row in risks)}
+  </table>
+
+  <h2>公告信息</h2>
+  <table><tr><th>标题</th><th>方式</th><th>矿山</th><th>起始价</th><th>保证金</th><th>净矿情况</th></tr>
+    {''.join(f"<tr><td>{esc(row['title'])}</td><td>{esc(row['notice_type'])}</td><td>{esc(row['mine_name'] or row['mining_right_name'])}</td><td>{esc(row['starting_price'])}</td><td>{esc(row['deposit_amount'])}</td><td>{esc(row['is_clean_transfer'])}</td></tr>" for row in notices)}
+  </table>
+</body>
+</html>"""
+    path.write_text(html_text, encoding="utf-8")
+    with connect() as conn:
+        conn.execute(
+            "INSERT INTO reports (id, project_id, report_type, title, file_path, generated_at, created_by) VALUES (?, ?, 'summary_html', ?, ?, ?, 'default')",
+            (report_id, project_id, f"{project['name']} - 系统分析摘要", str(path), generated_at),
+        )
+    return {"id": report_id, "title": f"{project['name']} - 系统分析摘要", "file_path": str(path), "generated_at": generated_at}

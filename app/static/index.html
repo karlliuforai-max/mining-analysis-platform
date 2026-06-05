@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>矿业资料分析平台</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark">M</div>
+        <div>
+          <h1>矿业资料分析平台</h1>
+          <p>项目资料与公告分析</p>
+        </div>
+      </div>
+
+      <div class="sidebar-actions">
+        <button id="newProjectBtn" class="primary-btn">+ 新建项目</button>
+      </div>
+
+      <div class="filter-box">
+        <input id="projectSearch" type="search" placeholder="搜索项目、矿种、位置">
+      </div>
+
+      <div id="projectList" class="project-list"></div>
+    </aside>
+
+    <main class="workspace">
+      <header class="topbar">
+        <div>
+          <div class="eyebrow">当前项目</div>
+          <h2 id="currentTitle">请选择或新建项目</h2>
+        </div>
+        <div class="topbar-actions">
+          <span id="statusBadge" class="status-badge">未加载</span>
+          <button id="refreshBtn" class="ghost-btn">刷新</button>
+        </div>
+      </header>
+
+      <section id="emptyState" class="empty-state">
+        <h3>还没有选中的项目</h3>
+        <p>新建一个项目后，可以上传地质资料、解析文件、运行分析并生成摘要。</p>
+      </section>
+
+      <section id="projectPanel" class="project-panel hidden">
+        <nav class="tabs" id="tabs">
+          <button class="tab active" data-tab="overview">总览</button>
+          <button class="tab" data-tab="files">资料</button>
+          <button class="tab" data-tab="analysis">分析</button>
+          <button class="tab" data-tab="auction">公告</button>
+          <button class="tab" data-tab="map">地图</button>
+          <button class="tab" data-tab="reports">报告</button>
+        </nav>
+
+        <div class="tab-content active" id="tab-overview">
+          <div class="section-head">
+            <h3>项目基础信息</h3>
+            <button id="saveProjectBtn" class="primary-btn compact">保存</button>
+          </div>
+          <div class="form-grid">
+            <label>项目名称<input id="projectName" data-project-field="name"></label>
+            <label>矿山/矿权<input id="mineName" data-project-field="mine_name"></label>
+            <label>矿种<input id="mineralType" data-project-field="mineral_type"></label>
+            <label>矿权类型<input id="rightType" data-project-field="right_type"></label>
+            <label>位置<input id="location" data-project-field="location"></label>
+            <label>面积<input id="area" data-project-field="area"></label>
+            <label>勘查程度<input id="explorationLevel" data-project-field="exploration_level"></label>
+            <label>开采方式<input id="miningMethod" data-project-field="mining_method"></label>
+            <label>生产规模<input id="productionScale" data-project-field="production_scale"></label>
+            <label>项目阶段<input id="developmentStage" data-project-field="development_stage"></label>
+          </div>
+          <label class="wide-label">资源量摘要<textarea id="resourceSummary" data-project-field="resource_summary" rows="3"></textarea></label>
+        </div>
+
+        <div class="tab-content" id="tab-files">
+          <div class="section-head">
+            <h3>资料文件</h3>
+          </div>
+          <form id="uploadForm" class="upload-strip">
+            <input id="fileInput" name="file" type="file" multiple accept=".pdf,.docx">
+            <select id="documentType" name="document_type">
+              <option>储量核实报告</option>
+              <option>开发利用方案</option>
+              <option>储量年报</option>
+              <option>拍卖文件</option>
+              <option>其他</option>
+            </select>
+            <button class="primary-btn" type="submit">上传</button>
+          </form>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>文件名</th><th>类型</th><th>大小</th><th>状态</th><th>页数</th><th>操作</th></tr></thead>
+              <tbody id="filesTable"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="tab-content" id="tab-analysis">
+          <div class="section-head">
+            <h3>结构化分析</h3>
+            <button id="runAnalysisBtn" class="primary-btn compact">运行分析</button>
+          </div>
+          <div class="split-grid">
+            <section>
+              <h4>关键字段</h4>
+              <div class="table-wrap">
+                <table>
+                  <thead><tr><th>模块</th><th>字段</th><th>采用值</th><th>置信度</th><th>操作</th></tr></thead>
+                  <tbody id="fieldsTable"></tbody>
+                </table>
+              </div>
+            </section>
+            <section>
+              <h4>风险预警</h4>
+              <div id="risksList" class="risk-list"></div>
+            </section>
+          </div>
+          <section>
+            <h4>资源量</h4>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>矿种</th><th>类别</th><th>编码</th><th>矿石量</th><th>口径</th></tr></thead>
+                <tbody id="resourcesTable"></tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+
+        <div class="tab-content" id="tab-auction">
+          <div class="section-head">
+            <h3>公告链接分析</h3>
+          </div>
+          <form id="noticeForm" class="notice-strip">
+            <input id="noticeUrl" type="url" placeholder="粘贴拍卖、挂牌或协议出让公告链接">
+            <button class="primary-btn" type="submit">抓取分析</button>
+          </form>
+          <div id="noticeList" class="notice-list"></div>
+        </div>
+
+        <div class="tab-content" id="tab-map">
+          <div class="section-head">
+            <h3>地图框架</h3>
+          </div>
+          <div class="map-shell">
+            <div class="map-grid"></div>
+            <div class="map-panel">
+              <strong>坐标与矿区范围</strong>
+              <p id="mapSummary">暂无坐标数据</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="tab-content" id="tab-reports">
+          <div class="section-head">
+            <h3>摘要报告</h3>
+            <button id="generateReportBtn" class="primary-btn compact">生成摘要</button>
+          </div>
+          <div id="reportsList" class="reports-list"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <dialog id="projectDialog">
+    <form method="dialog" id="projectDialogForm">
+      <h3>新建项目</h3>
+      <label>项目名称<input id="newProjectName" required placeholder="例如：峨边五渡泽华长石矿"></label>
+      <label>矿种<input id="newProjectMineral" placeholder="例如：长石"></label>
+      <label>位置<input id="newProjectLocation" placeholder="例如：四川省乐山市峨边县"></label>
+      <div class="dialog-actions">
+        <button value="cancel" class="ghost-btn">取消</button>
+        <button id="createProjectBtn" value="default" class="primary-btn">创建</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>
