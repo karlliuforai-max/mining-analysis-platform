@@ -36,6 +36,8 @@
         </div>
         <div class="topbar-actions">
           <span id="statusBadge" class="status-badge">未加载</span>
+          <button id="settingsBtn" class="ghost-btn">DeepSeek设置</button>
+          <button id="deleteProjectBtn" class="danger-btn">删除项目</button>
           <button id="refreshBtn" class="ghost-btn">刷新</button>
         </div>
       </header>
@@ -165,14 +167,31 @@
   </div>
 
   <dialog id="projectDialog">
-    <form method="dialog" id="projectDialogForm">
+    <form id="projectDialogForm">
       <h3>新建项目</h3>
       <label>项目名称<input id="newProjectName" required placeholder="例如：峨边五渡泽华长石矿"></label>
-      <label>矿种<input id="newProjectMineral" placeholder="例如：长石"></label>
-      <label>位置<input id="newProjectLocation" placeholder="例如：四川省乐山市峨边县"></label>
       <div class="dialog-actions">
-        <button value="cancel" class="ghost-btn">取消</button>
-        <button id="createProjectBtn" value="default" class="primary-btn">创建</button>
+        <button id="cancelProjectBtn" type="button" class="ghost-btn">取消</button>
+        <button id="createProjectBtn" type="submit" class="primary-btn" disabled>创建</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="settingsDialog">
+    <form id="settingsForm">
+      <h3>DeepSeek 设置</h3>
+      <label>API Base URL<input id="deepseekBaseUrl" placeholder="https://api.deepseek.com"></label>
+      <label>模型
+        <select id="deepseekModel">
+          <option value="deepseek-v4-flash">deepseek-v4-flash（默认）</option>
+          <option value="deepseek-v4-pro">deepseek-v4-pro</option>
+        </select>
+      </label>
+      <label>API Key<input id="deepseekApiKey" type="password" autocomplete="off" placeholder="已配置时可留空，仅在需要更新时填写"></label>
+      <p id="deepseekKeyStatus" class="muted">正在读取配置...</p>
+      <div class="dialog-actions">
+        <button id="cancelSettingsBtn" type="button" class="ghost-btn">取消</button>
+        <button id="saveSettingsBtn" type="submit" class="primary-btn">保存</button>
       </div>
     </form>
   </dialog>

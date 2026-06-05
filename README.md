@@ -1,45 +1,98 @@
 # 矿业资料分析平台
 
-当前版本：v0.0.1
+当前版本：v0.0.2
 
-一期 MVP 使用 Python 标准库实现轻量 Web 服务，便于先跑通项目管理、资料上传、文本解析、结构化抽取、公告链接分析和摘要导出流程。
+矿业资料分析平台是一个面向矿业项目资料管理、地质资料结构化抽取、矿业权公告分析和系统摘要报告生成的本地 Web 应用。一期目标是先跑通“项目建档 → 上传资料 → 解析文本 → DeepSeek AI 抽取 → 人工修正 → 摘要报告”的工作闭环。
 
-## 启动
+## 快速启动
 
 ```powershell
 python app/server.py
 ```
 
-默认访问：
+默认访问地址：
 
 ```text
 http://127.0.0.1:8765
 ```
 
-可通过环境变量修改端口：
+修改端口：
 
 ```powershell
 $env:MINING_PLATFORM_PORT=9000
 python app/server.py
 ```
 
+## DeepSeek 配置
+
+页面右上角点击“DeepSeek设置”，填写 API Key 后保存。配置保存到 `data/settings.json`，该目录已被 `.gitignore` 排除，不会提交到 GitHub。
+
+也可以使用环境变量：
+
+```powershell
+$env:DEEPSEEK_API_KEY="你的 API Key"
+$env:DEEPSEEK_MODEL="deepseek-v4-flash"
+python app/server.py
+```
+
+模型配置：
+
+- 默认：`deepseek-v4-flash`
+- 可选：`deepseek-v4-pro`
+- 默认 API Base URL：`https://api.deepseek.com`
+
+说明：当前地质资料分析和公告链接分析默认调用 DeepSeek。未配置 API Key 时，系统会明确提示先配置，不再默认使用本地规则抽取。
+
 ## 当前能力
 
-- 项目 CRUD
+- 项目管理：新建、查看、编辑、整体删除
+- 新建项目仅需填写项目名称
 - PDF/DOCX 上传
 - DOCX 文本解析
-- 文本版 PDF 解析（依赖本机 `pdftotext` 命令）
+- 文本版 PDF 解析，依赖本机 `pdftotext`
 - 扫描版 PDF OCR 状态识别占位
-- 地质资料规则抽取占位
+- DeepSeek AI 地质资料结构化抽取
+- DeepSeek AI 拍卖/挂牌/协议出让公告分析
 - 资源量、风险和字段可编辑
-- 公告链接抓取与规则抽取
+- 项目风险预警
 - 地图数据框架占位
 - 摘要 HTML 报告生成
 
+## 目录结构
+
+```text
+.
+├── app/                         # 应用代码
+│   ├── static/                  # 前端页面、样式和交互脚本
+│   ├── analysis.py              # 地质资料和公告分析流程
+│   ├── db.py                    # SQLite 数据库结构和辅助函数
+│   ├── llm.py                   # DeepSeek API 调用
+│   ├── parsers.py               # DOCX/PDF/网页解析
+│   ├── reports.py               # 摘要报告生成
+│   ├── server.py                # 轻量 Web 服务
+│   └── settings.py              # 本地设置读写
+├── docs/                        # 需求、大纲和版本化开发文档
+│   ├── 开发需求.md
+│   ├── 矿业勘探资料分析大纲.md
+│   ├── 矿业资料分析平台开发文档-v0.0.1.md
+│   └── 矿业资料分析平台开发文档-v0.0.2.md
+├── 源文件/                      # 示例资料和公告链接
+├── CHANGELOG.md                 # 更新日志
+├── README.md                    # 项目说明
+└── VERSION                      # 当前版本号
+```
+
+运行时会生成 `data/` 目录，用于保存数据库、上传文件、报告和本地设置。该目录不会提交到 GitHub。
+
+## 发布记录
+
+- `v0.0.1`：一期 MVP 初始版本
+- `v0.0.2`：DeepSeek 默认抽取、新建/删除项目体验修复、文档结构整理
+
 ## 后续升级方向
 
-- 接入 DeepSeek/OpenAI-compatible 大模型抽取
-- 接入 PaddleOCR/RapidOCR
+- 接入 PaddleOCR/RapidOCR，完善扫描版 PDF 识别
 - 迁移为 FastAPI + 后台任务队列
 - 摘要 HTML 报告升级为正式 PDF
 - 地图坐标转换与矿区范围渲染
+- 对 DeepSeek 长文档分析增加分块汇总和成本记录

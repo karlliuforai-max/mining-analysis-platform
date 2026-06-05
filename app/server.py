@@ -4,6 +4,7 @@ import json
 import mimetypes
 import os
 import re
+import shutil
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -14,11 +15,13 @@ try:
     from .db import UPLOAD_DIR, connect, init_db, new_id, now, row_to_dict, rows_to_dicts
     from .parsers import fetch_notice, parse_document
     from .reports import generate_summary_report
+    from .settings import load_settings, save_settings
 except ImportError:
     from analysis import analyze_geology, analyze_notice_text
     from db import UPLOAD_DIR, connect, init_db, new_id, now, row_to_dict, rows_to_dicts
     from parsers import fetch_notice, parse_document
     from reports import generate_summary_report
+    from settings import load_settings, save_settings
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -152,6 +155,8 @@ class AppHandler(BaseHTTPRequestHandler):
         segments = [unquote(seg) for seg in path.strip("/").split("/") if seg]
         if path == "/api/health":
             return self.send_json({"ok": True, "time": now()})
+        if path == "/api/settings":
+            return self.send_json(load_settings(include_secret=False))
         if segments == ["api", "projects"]:
             with connect() as conn:
                 rows = conn.execute("SELECT * FROM projects ORDER BY updated_at DESC").fetchall()
@@ -241,6 +246,10 @@ class AppHandler(BaseHTTPRequestHandler):
                 )
                 row = conn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
             return self.send_json(row_to_dict(row), 201)
+
+        if segments == ["api", "settings"]:
+            payload = self.read_json()
+            return self.send_json(save_settings(payload))
 
         if len(segments) == 4 and segments[:2] == ["api", "projects"] and segments[3] == "files":
             project_id = segments[2]
@@ -448,6 +457,14 @@ class AppHandler(BaseHTTPRequestHandler):
         if len(segments) == 3 and segments[:2] == ["api", "projects"]:
             with connect() as conn:
                 conn.execute("DELETE FROM projects WHERE id = ?", (segments[2],))
+            for base in (ROOT / "data" / "uploads", ROOT / "data" / "reports", ROOT / "data" / "raw_pages"):
+                target = (base / segments[2]).resolve()
+                base_resolved = base.resolve()
+                try:
+                    if target.is_relative_to(base_resolved):
+                        shutil.rmtree(target, ignore_errors=True)
+                except OSError:
+                    pass
             return self.send_json({"deleted": segments[2]})
         if len(segments) == 3 and segments[:2] == ["api", "files"]:
             with connect() as conn:

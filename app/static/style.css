@@ -36,6 +36,11 @@ button {
   cursor: pointer;
 }
 
+button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
 .app-shell {
   display: grid;
   grid-template-columns: 320px minmax(0, 1fr);
@@ -90,6 +95,7 @@ button {
 .form-grid input,
 .wide-label textarea,
 dialog input,
+dialog select,
 .upload-strip select {
   width: 100%;
   border: 1px solid var(--line);

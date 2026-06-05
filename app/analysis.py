@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+import os
 import re
 from typing import Any
 
 try:
     from .db import connect, new_id, now, replace_project_resources, upsert_field
+    from .llm import call_deepseek_json
 except ImportError:
     from db import connect, new_id, now, replace_project_resources, upsert_field
+    from llm import call_deepseek_json
 
 
 def normalize_space(text: str) -> str:
@@ -146,7 +149,311 @@ def extract_risks(text: str) -> list[dict[str, str]]:
     return risks
 
 
+def ai_context(text: str, max_chars: int = 90000) -> str:
+    compact = normalize_space(text)
+    if len(compact) <= max_chars:
+        return compact
+    keywords = [
+        "报告名称", "编制单位", "矿权", "采矿许可证", "探矿权", "矿种", "资源量",
+        "探明资源量", "控制资源量", "推断资源量", "保有资源量", "矿体", "品位",
+        "开采方式", "生产规模", "服务年限", "水文地质", "工程地质", "环境地质",
+        "风险", "结论", "建议",
+    ]
+    parts = [compact[:18000]]
+    used: list[tuple[int, int]] = [(0, 18000)]
+    for keyword in keywords:
+        for match in re.finditer(re.escape(keyword), compact):
+            start = max(0, match.start() - 1800)
+            end = min(len(compact), match.end() + 3200)
+            if any(abs(start - old_start) < 1200 for old_start, _ in used):
+                continue
+            parts.append(compact[start:end])
+            used.append((start, end))
+            if sum(len(item) for item in parts) >= max_chars:
+                return "\n\n--- 资料片段 ---\n\n".join(parts)[:max_chars]
+    return "\n\n--- 资料片段 ---\n\n".join(parts)[:max_chars]
+
+
+EXPECTED_FIELDS = [
+    ("report", "report_name", "报告名称"),
+    ("report", "compiler", "编制单位"),
+    ("report", "client", "委托单位"),
+    ("report", "report_date", "编制日期"),
+    ("right", "mine_name", "矿权名称"),
+    ("right", "location", "矿权位置"),
+    ("right", "right_type", "矿权类型"),
+    ("right", "right_no", "矿权编号"),
+    ("right", "valid_until", "矿权截止日期"),
+    ("right", "area", "矿区面积"),
+    ("resource", "mineral_type", "矿种"),
+    ("resource", "resource_summary", "资源量情况"),
+    ("development", "mining_method", "开采方式"),
+    ("development", "production_scale", "生产规模"),
+    ("development", "service_life", "服务年限"),
+    ("development", "recoverable_reserve", "可采储量"),
+]
+
+
+def geology_prompt(text: str) -> tuple[str, str]:
+    system = (
+        "你是严谨的矿业资料分析专家。你必须只根据用户提供的资料抽取信息，"
+        "不知道就填 null，绝不编造。输出必须是合法 JSON，不要 Markdown。"
+    )
+    fields = [
+        {"module": module, "field_key": key, "field_label": label}
+        for module, key, label in EXPECTED_FIELDS
+    ]
+    user = f"""
+请从以下矿业资料中抽取结构化信息。必须返回 JSON 对象，格式如下：
+
+{{
+  "fields": [
+    {{
+      "module": "report|right|resource|development",
+      "field_key": "字段英文键",
+      "field_label": "字段中文名",
+      "value": "抽取值或 null",
+      "confidence": 0.0,
+      "source_quote": "支持该字段的原文短句；没有则为空字符串"
+    }}
+  ],
+  "resources": [
+    {{
+      "mineral_name": "完整矿种名，例如 长石、金矿、铜矿；没有则 null",
+      "resource_category": "inferred|controlled|measured|total",
+      "resource_code": "333/332/331/122b/探明资源量等；没有则 null",
+      "ore_amount": "矿石量，带单位；没有则 null",
+      "metal_amount": "金属量，带单位；没有则 null",
+      "mineral_amount": "矿物量，带单位；没有则 null",
+      "grade": "品位，带单位；没有则 null",
+      "unit": "主要单位；没有则 null",
+      "data_scope": "保有/累计查明/动用/设计利用/可采/其他；没有则 null",
+      "source_quote": "支持该资源量的原文短句"
+    }}
+  ],
+  "risks": [
+    {{
+      "risk_type": "权证风险|资源量风险|技术风险|环保风险|土地林地风险|社会风险|经济风险|资料风险|其他",
+      "title": "风险标题",
+      "level": "高|中|低",
+      "description": "风险说明",
+      "evidence": "原文依据",
+      "suggestion": "建议核查事项"
+    }}
+  ]
+}}
+
+字段清单必须尽量覆盖以下字段；未找到也要返回 value 为 null：
+{fields}
+
+资源量分类规则：
+- 333 计入 inferred
+- 332 计入 controlled
+- 331、111、122b 等计入 measured
+- 总计资源量计入 total
+- 所有资源量优先抽取保有资源量，并保留单位和口径
+
+资料内容：
+{ai_context(text)}
+"""
+    return system, user
+
+
+def _float(value: Any, default: float = 0.0) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _source_refs(item: dict[str, Any]) -> list[dict[str, Any]]:
+    refs = item.get("source_refs")
+    if isinstance(refs, list):
+        return refs
+    quote = item.get("source_quote") or item.get("evidence")
+    return [{"quote": str(quote)}] if quote else []
+
+
+def _normalize_resource_category(value: Any) -> str:
+    text = str(value or "").strip().lower()
+    mapping = {
+        "推断": "inferred",
+        "推断资源量": "inferred",
+        "333": "inferred",
+        "inferred": "inferred",
+        "控制": "controlled",
+        "控制资源量": "controlled",
+        "332": "controlled",
+        "controlled": "controlled",
+        "探明": "measured",
+        "探明资源量": "measured",
+        "331": "measured",
+        "111": "measured",
+        "122b": "measured",
+        "measured": "measured",
+        "总计": "total",
+        "合计": "total",
+        "total": "total",
+    }
+    return mapping.get(text, text or "unknown")
+
+
+def _risk_level_from_risks(risks: list[dict[str, Any]]) -> str:
+    high = sum(1 for item in risks if item.get("level") == "高")
+    medium = sum(1 for item in risks if item.get("level") == "中")
+    return risk_level_from_count(high, medium)
+
+
+def _save_geology_ai_result(project_id: str, result: dict[str, Any]) -> dict[str, int]:
+    fields = result.get("fields")
+    resources = result.get("resources")
+    risks = result.get("risks")
+    if not isinstance(fields, list):
+        fields = []
+    if not isinstance(resources, list):
+        resources = []
+    if not isinstance(risks, list):
+        risks = []
+
+    expected_by_key = {key: (module, label) for module, key, label in EXPECTED_FIELDS}
+    seen_keys: set[str] = set()
+    normalized_resources: list[dict[str, Any]] = []
+    stamp = now()
+
+    with connect() as conn:
+        for item in fields:
+            if not isinstance(item, dict):
+                continue
+            key = str(item.get("field_key") or "").strip()
+            if not key:
+                continue
+            module, label = expected_by_key.get(
+                key,
+                (str(item.get("module") or "ai"), str(item.get("field_label") or key)),
+            )
+            value = item.get("value")
+            if value == "":
+                value = None
+            seen_keys.add(key)
+            upsert_field(
+                conn,
+                project_id,
+                module,
+                key,
+                label,
+                None if value is None else str(value),
+                max(0.0, min(1.0, _float(item.get("confidence"), 0.75))),
+                _source_refs(item),
+            )
+
+        for module, key, label in EXPECTED_FIELDS:
+            if key not in seen_keys:
+                upsert_field(conn, project_id, module, key, label, None, 0.0, [])
+
+        for item in resources:
+            if not isinstance(item, dict):
+                continue
+            normalized_resources.append(
+                {
+                    "mineral_name": item.get("mineral_name"),
+                    "resource_category": _normalize_resource_category(item.get("resource_category")),
+                    "resource_code": item.get("resource_code"),
+                    "ore_amount": item.get("ore_amount"),
+                    "metal_amount": item.get("metal_amount"),
+                    "mineral_amount": item.get("mineral_amount"),
+                    "grade": item.get("grade"),
+                    "unit": item.get("unit"),
+                    "data_scope": item.get("data_scope"),
+                    "source_refs": _source_refs(item),
+                }
+            )
+        replace_project_resources(conn, project_id, normalized_resources)
+
+        conn.execute("DELETE FROM risks WHERE project_id = ? AND status = 'open'", (project_id,))
+        saved_risks: list[dict[str, Any]] = []
+        for item in risks:
+            if not isinstance(item, dict):
+                continue
+            level = str(item.get("level") or "中").strip()
+            if level not in {"高", "中", "低"}:
+                level = "中"
+            saved_risks.append({**item, "level": level})
+            conn.execute(
+                """
+                INSERT INTO risks (
+                    id, project_id, risk_type, title, level, description, evidence,
+                    suggestion, status, created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)
+                """,
+                (
+                    new_id("risk"),
+                    project_id,
+                    str(item.get("risk_type") or "其他"),
+                    str(item.get("title") or "待复核风险"),
+                    level,
+                    str(item.get("description") or ""),
+                    str(item.get("evidence") or item.get("source_quote") or ""),
+                    str(item.get("suggestion") or ""),
+                    stamp,
+                    stamp,
+                ),
+            )
+
+        field_rows = conn.execute(
+            "SELECT field_key, final_value FROM extracted_fields WHERE project_id = ?",
+            (project_id,),
+        ).fetchall()
+        values = {row["field_key"]: row["final_value"] for row in field_rows}
+        conn.execute(
+            """
+            UPDATE projects
+            SET mine_name = COALESCE(?, mine_name),
+                mineral_type = COALESCE(?, mineral_type),
+                right_type = COALESCE(?, right_type),
+                location = COALESCE(?, location),
+                area = COALESCE(?, area),
+                mining_method = COALESCE(?, mining_method),
+                production_scale = COALESCE(?, production_scale),
+                resource_summary = COALESCE(?, resource_summary),
+                risk_level = ?,
+                status = 'analyzed',
+                updated_at = ?
+            WHERE id = ?
+            """,
+            (
+                values.get("mine_name"),
+                values.get("mineral_type"),
+                values.get("right_type"),
+                values.get("location"),
+                values.get("area"),
+                values.get("mining_method"),
+                values.get("production_scale"),
+                values.get("resource_summary"),
+                _risk_level_from_risks(saved_risks),
+                now(),
+                project_id,
+            ),
+        )
+    return {"fields": len(fields), "resources": len(normalized_resources), "risks": len(saved_risks)}
+
+
 def analyze_geology(project_id: str) -> dict[str, Any]:
+    text = collect_project_text(project_id)
+    if not text.strip():
+        raise ValueError("项目下暂无已解析文本，请先解析文件")
+    system, user = geology_prompt(text)
+    try:
+        result = call_deepseek_json(system, user)
+    except Exception:
+        if os.environ.get("ALLOW_RULE_FALLBACK") == "1":
+            return _analyze_geology_rules(project_id)
+        raise
+    stats = _save_geology_ai_result(project_id, result)
+    return {"provider": "deepseek", **stats}
+
+
+def _analyze_geology_rules(project_id: str) -> dict[str, Any]:
     text = collect_project_text(project_id)
     if not text.strip():
         raise ValueError("项目下暂无已解析文本，请先解析文件")
@@ -226,7 +533,86 @@ def analyze_geology(project_id: str) -> dict[str, Any]:
     return {"fields": len(FIELD_DEFS), "resources": len(resources), "risks": len(risks)}
 
 
+def notice_prompt(text: str, seed: dict[str, Any]) -> tuple[str, str]:
+    system = (
+        "你是严谨的矿业权出让公告分析专家。你必须只根据用户提供的公告正文抽取信息，"
+        "不知道就填 null，绝不编造。输出必须是合法 JSON，不要 Markdown。"
+    )
+    user = f"""
+请从以下矿业权出让公告中抽取结构化信息。必须返回 JSON 对象，格式如下：
+
+{{
+  "title": "公告标题或 null",
+  "notice_no": "公告文号或 null",
+  "publish_date": "发布时间或 null",
+  "transferor": "出让人或 null",
+  "trading_platform": "交易机构/交易平台或 null",
+  "notice_type": "拍卖|挂牌|协议|招标|未知",
+  "mine_name": "矿山名称或 null",
+  "mining_right_name": "矿业权名称或项目名称或 null",
+  "mining_right_no": "矿业权编号或 null",
+  "mineral_type": "完整矿种名或 null",
+  "location": "地理位置或 null",
+  "area": "面积，带单位或 null",
+  "transfer_years": "出让年限或 null",
+  "reserve_summary": "资源储量摘要或 null",
+  "starting_price": "起始价/起拍价，带单位或 null",
+  "bid_increment": "加价/增价幅度或 null",
+  "deposit_amount": "保证金金额，带单位或 null",
+  "deposit_method": "保证金缴纳方式或 null",
+  "registration_time": "报名/申请时间或 null",
+  "deposit_deadline": "保证金截止时间或 null",
+  "auction_start_time": "拍卖/挂牌开始时间或 null",
+  "auction_end_time": "拍卖/挂牌截止时间或 null",
+  "qualification_requirements": "竞买资格要求摘要或 null",
+  "risk_summary": "风险提示摘要，特别关注净矿、土地、林地、生态红线、农户沟通与赔偿、交通、水、电、安全环保责任等；没有则 null",
+  "is_clean_transfer": "净矿|非净矿|未说明",
+  "source_quotes": {{
+    "risk_summary": "风险提示原文短句",
+    "time_nodes": "时间节点原文短句",
+    "price": "价格保证金原文短句"
+  }}
+}}
+
+已从网页元数据得到：
+{seed}
+
+公告正文：
+{ai_context(text, max_chars=70000)}
+"""
+    return system, user
+
+
 def analyze_notice_text(text: str, seed: dict[str, Any]) -> dict[str, Any]:
+    system, user = notice_prompt(text, seed)
+    try:
+        result = call_deepseek_json(system, user)
+    except Exception:
+        if os.environ.get("ALLOW_RULE_FALLBACK") == "1":
+            return _analyze_notice_text_rules(text, seed)
+        raise
+    if not isinstance(result, dict):
+        raise ValueError("DeepSeek 公告分析结果不是 JSON 对象")
+    data = {**seed}
+    for key in (
+        "title", "notice_no", "publish_date", "transferor", "trading_platform",
+        "notice_type", "mine_name", "mining_right_name", "mining_right_no",
+        "mineral_type", "location", "area", "transfer_years", "reserve_summary",
+        "starting_price", "bid_increment", "deposit_amount", "deposit_method",
+        "registration_time", "deposit_deadline", "auction_start_time",
+        "auction_end_time", "qualification_requirements", "risk_summary",
+        "is_clean_transfer",
+    ):
+        value = result.get(key)
+        if value not in ("", None):
+            data[key] = str(value)
+        elif key not in data:
+            data[key] = None
+    data["analysis_provider"] = "deepseek"
+    return data
+
+
+def _analyze_notice_text_rules(text: str, seed: dict[str, Any]) -> dict[str, Any]:
     compact = normalize_space(text)
     title = seed.get("title") or first_match(compact, [r"([\u4e00-\u9fa5A-Za-z0-9（）()《》\-—·\s]{6,120}(?:公告|公示))"])
     notice_type = "拍卖" if "拍卖" in compact[:1000] else "挂牌" if "挂牌" in compact[:1000] else "协议" if "协议" in compact[:1000] else "未知"

@@ -7,6 +7,7 @@ const state = {
   risks: [],
   notices: [],
   reports: [],
+  settings: null,
   activeTab: 'overview',
 };
 
@@ -92,12 +93,14 @@ function renderCurrent() {
     $('#projectPanel').classList.add('hidden');
     $('#currentTitle').textContent = '请选择或新建项目';
     $('#statusBadge').textContent = '未加载';
+    $('#deleteProjectBtn').disabled = true;
     return;
   }
   $('#emptyState').classList.add('hidden');
   $('#projectPanel').classList.remove('hidden');
   $('#currentTitle').textContent = state.current.name || '未命名项目';
   $('#statusBadge').textContent = compact(state.current.risk_level, '未评估');
+  $('#deleteProjectBtn').disabled = !state.current?.id;
   $$('[data-project-field]').forEach((input) => {
     input.value = state.current[input.dataset.projectField] || '';
   });
@@ -107,8 +110,6 @@ async function createProject(event) {
   event.preventDefault();
   const payload = {
     name: $('#newProjectName').value.trim(),
-    mineral_type: $('#newProjectMineral').value.trim(),
-    location: $('#newProjectLocation').value.trim(),
   };
   if (!payload.name) {
     toast('项目名称不能为空');
@@ -119,6 +120,23 @@ async function createProject(event) {
   $('#projectDialogForm').reset();
   toast('项目已创建');
   await loadProjects(project.id);
+}
+
+async function deleteCurrentProject() {
+  if (!state.current?.id) return;
+  const name = state.current.name || '当前项目';
+  if (!confirm(`确定删除“${name}”？该项目的资料、公告分析和报告都会一起删除。`)) return;
+  await api(`/api/projects/${state.current.id}`, { method: 'DELETE' });
+  state.current = null;
+  state.files = [];
+  state.fields = [];
+  state.resources = [];
+  state.risks = [];
+  state.notices = [];
+  state.reports = [];
+  renderCurrent();
+  toast('项目已删除');
+  await loadProjects();
 }
 
 async function saveProject() {
@@ -260,9 +278,9 @@ async function ignoreRisk(riskId) {
 
 async function runAnalysis() {
   if (!state.current) return;
-  toast('开始分析，请稍候');
+  toast('正在调用 DeepSeek 分析，请稍候');
   const result = await api(`/api/projects/${state.current.id}/analysis/geology`, { method: 'POST' });
-  toast(`分析完成：字段 ${result.fields}，资源量 ${result.resources}，风险 ${result.risks}`);
+  toast(`DeepSeek 分析完成：字段 ${result.fields}，资源量 ${result.resources}，风险 ${result.risks}`);
   await selectProject(state.current.id);
 }
 
@@ -298,11 +316,43 @@ async function fetchNotice(event) {
     toast('请输入公告链接');
     return;
   }
-  toast('正在抓取公告');
+  toast('正在抓取公告并调用 DeepSeek 分析');
   await api(`/api/projects/${state.current.id}/auction-notices/fetch`, { method: 'POST', body: JSON.stringify({ url }) });
   $('#noticeUrl').value = '';
   toast('公告已分析');
   await selectProject(state.current.id);
+}
+
+function updateCreateButton() {
+  $('#createProjectBtn').disabled = !$('#newProjectName').value.trim();
+}
+
+async function loadSettings() {
+  state.settings = await api('/api/settings');
+  $('#deepseekBaseUrl').value = state.settings.deepseek_base_url || 'https://api.deepseek.com';
+  $('#deepseekModel').value = state.settings.deepseek_model || 'deepseek-v4-flash';
+  $('#deepseekApiKey').value = '';
+  $('#deepseekKeyStatus').textContent = state.settings.deepseek_api_key_configured
+    ? 'API Key 已配置。留空保存时不会覆盖现有 Key。'
+    : 'API Key 未配置。运行分析前请填写 DeepSeek API Key。';
+}
+
+async function openSettings() {
+  await loadSettings();
+  $('#settingsDialog').showModal();
+}
+
+async function saveSettings(event) {
+  event.preventDefault();
+  const payload = {
+    deepseek_base_url: $('#deepseekBaseUrl').value.trim() || 'https://api.deepseek.com',
+    deepseek_model: $('#deepseekModel').value,
+  };
+  const key = $('#deepseekApiKey').value.trim();
+  if (key) payload.deepseek_api_key = key;
+  state.settings = await api('/api/settings', { method: 'POST', body: JSON.stringify(payload) });
+  $('#settingsDialog').close();
+  toast('DeepSeek 设置已保存');
 }
 
 function renderMapSummary() {
@@ -353,20 +403,30 @@ function switchTab(tab) {
 }
 
 function bindEvents() {
-  $('#newProjectBtn').addEventListener('click', () => $('#projectDialog').showModal());
-  $('#createProjectBtn').addEventListener('click', createProject);
+  $('#newProjectBtn').addEventListener('click', () => {
+    $('#projectDialogForm').reset();
+    updateCreateButton();
+    $('#projectDialog').showModal();
+  });
+  $('#projectDialogForm').addEventListener('submit', (event) => runAction(() => createProject(event)));
+  $('#newProjectName').addEventListener('input', updateCreateButton);
+  $('#cancelProjectBtn').addEventListener('click', () => $('#projectDialog').close());
+  $('#settingsBtn').addEventListener('click', () => runAction(openSettings));
+  $('#settingsForm').addEventListener('submit', (event) => runAction(() => saveSettings(event)));
+  $('#cancelSettingsBtn').addEventListener('click', () => $('#settingsDialog').close());
   $('#saveProjectBtn').addEventListener('click', saveProject);
+  $('#deleteProjectBtn').addEventListener('click', () => runAction(deleteCurrentProject));
   $('#refreshBtn').addEventListener('click', () => loadProjects());
   $('#projectSearch').addEventListener('input', renderProjectList);
-  $('#uploadForm').addEventListener('submit', uploadFiles);
-  $('#runAnalysisBtn').addEventListener('click', runAnalysis);
-  $('#noticeForm').addEventListener('submit', fetchNotice);
-  $('#generateReportBtn').addEventListener('click', generateReport);
+  $('#uploadForm').addEventListener('submit', (event) => runAction(() => uploadFiles(event)));
+  $('#runAnalysisBtn').addEventListener('click', () => runAction(runAnalysis));
+  $('#noticeForm').addEventListener('submit', (event) => runAction(() => fetchNotice(event)));
+  $('#generateReportBtn').addEventListener('click', () => runAction(generateReport));
   $('#tabs').addEventListener('click', (event) => {
     const button = event.target.closest('[data-tab]');
     if (button) switchTab(button.dataset.tab);
   });
-  document.body.addEventListener('click', async (event) => {
+  document.body.addEventListener('click', (event) => runAction(async () => {
     const projectButton = event.target.closest('[data-project-id]');
     if (projectButton) await selectProject(projectButton.dataset.projectId);
 
@@ -381,7 +441,15 @@ function bindEvents() {
 
     const ignoreButton = event.target.closest('[data-ignore-risk]');
     if (ignoreButton) await ignoreRisk(ignoreButton.dataset.ignoreRisk);
-  });
+  }));
+}
+
+async function runAction(action) {
+  try {
+    await action();
+  } catch (error) {
+    toast(error.message || String(error));
+  }
 }
 
 async function boot() {
