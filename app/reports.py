@@ -80,8 +80,8 @@ def generate_summary_report(project_id: str) -> dict[str, str]:
   </table>
 
   <h2>公告信息</h2>
-  <table><tr><th>标题</th><th>方式</th><th>矿山</th><th>起始价</th><th>保证金</th><th>净矿情况</th></tr>
-    {''.join(f"<tr><td>{esc(row['title'])}</td><td>{esc(row['notice_type'])}</td><td>{esc(row['mine_name'] or row['mining_right_name'])}</td><td>{esc(row['starting_price'])}</td><td>{esc(row['deposit_amount'])}</td><td>{esc(row['is_clean_transfer'])}</td></tr>" for row in notices)}
+  <table><tr><th>标题</th><th>标的</th><th>交易条件</th><th>时间节点</th><th>资格/责任/风险</th></tr>
+    {''.join(f"<tr><td>{esc(row['title'])}<br>{esc(row['notice_no'])}<br>{esc(row['source_site'])}</td><td>{esc(row['mine_name'] or row['mining_right_name'])}<br>矿种：{esc(row['mineral_type'])}<br>位置：{esc(row['location'])}<br>面积：{esc(row['area'])}<br>储量：{esc(row['reserve_summary'])}</td><td>方式：{esc(row['notice_type'])}<br>起始价：{esc(row['starting_price'])}<br>加价：{esc(row['bid_increment'])}<br>底价：{esc(row['has_reserve_price'] if 'has_reserve_price' in row.keys() else '')}<br>保证金：{esc(row['deposit_amount'])}</td><td>报名：{esc(row['registration_time'])}<br>保证金截止：{esc(row['deposit_deadline'])}<br>开始：{esc(row['auction_start_time'])}<br>截止：{esc(row['auction_end_time'])}</td><td>资格：{esc(row['qualification_requirements'])}<br>责任：{esc(row['responsibility_summary'] if 'responsibility_summary' in row.keys() else '')}<br>净矿：{esc(row['is_clean_transfer'])}<br>风险：{esc(row['risk_summary'])}</td></tr>" for row in notices)}
   </table>
 </body>
 </html>"""

@@ -15,6 +15,23 @@ REPORT_DIR = DATA_DIR / "reports"
 DB_PATH = DATA_DIR / "mining_platform.sqlite3"
 
 
+AUCTION_NOTICE_EXTRA_COLUMNS = {
+    "right_type": "TEXT",
+    "coordinates": "TEXT",
+    "elevation": "TEXT",
+    "mining_method": "TEXT",
+    "production_scale": "TEXT",
+    "has_reserve_price": "TEXT",
+    "application_materials": "TEXT",
+    "payment_requirements": "TEXT",
+    "bank_account": "TEXT",
+    "contact_info": "TEXT",
+    "responsibility_summary": "TEXT",
+    "risk_items": "TEXT",
+    "source_quotes": "TEXT",
+}
+
+
 def now() -> str:
     return datetime.now().replace(microsecond=0).isoformat()
 
@@ -37,7 +54,7 @@ def row_to_dict(row: sqlite3.Row | None) -> dict[str, Any] | None:
     if row is None:
         return None
     data = dict(row)
-    for key in ("source_refs", "raw_coordinates", "normalized_coordinates"):
+    for key in ("source_refs", "raw_coordinates", "normalized_coordinates", "risk_items", "source_quotes"):
         if key in data and data[key]:
             try:
                 data[key] = json.loads(data[key])
@@ -185,16 +202,22 @@ def init_db() -> None:
                 transferor TEXT,
                 trading_platform TEXT,
                 notice_type TEXT,
+                right_type TEXT,
                 mine_name TEXT,
                 mining_right_name TEXT,
                 mining_right_no TEXT,
                 mineral_type TEXT,
                 location TEXT,
                 area TEXT,
+                coordinates TEXT,
+                elevation TEXT,
                 transfer_years TEXT,
                 reserve_summary TEXT,
+                mining_method TEXT,
+                production_scale TEXT,
                 starting_price TEXT,
                 bid_increment TEXT,
+                has_reserve_price TEXT,
                 deposit_amount TEXT,
                 deposit_method TEXT,
                 registration_time TEXT,
@@ -202,8 +225,15 @@ def init_db() -> None:
                 auction_start_time TEXT,
                 auction_end_time TEXT,
                 qualification_requirements TEXT,
+                application_materials TEXT,
+                payment_requirements TEXT,
+                bank_account TEXT,
+                contact_info TEXT,
+                responsibility_summary TEXT,
                 risk_summary TEXT,
+                risk_items TEXT,
                 is_clean_transfer TEXT,
+                source_quotes TEXT,
                 raw_html_path TEXT,
                 raw_text TEXT,
                 created_at TEXT NOT NULL,
@@ -236,6 +266,13 @@ def init_db() -> None:
             );
             """
         )
+        existing_columns = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(auction_notices)").fetchall()
+        }
+        for name, definition in AUCTION_NOTICE_EXTRA_COLUMNS.items():
+            if name not in existing_columns:
+                conn.execute(f"ALTER TABLE auction_notices ADD COLUMN {name} {definition}")
 
 
 def upsert_field(
@@ -313,4 +350,3 @@ def replace_project_resources(
                 stamp,
             ),
         )
-

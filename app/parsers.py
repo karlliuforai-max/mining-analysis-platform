@@ -24,25 +24,129 @@ def text_hash(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8", errors="ignore")).hexdigest()
 
 
+def _xml_name(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1]
+
+
+def _children(node: ElementTree.Element, name: str) -> list[ElementTree.Element]:
+    return [child for child in list(node) if _xml_name(child.tag) == name]
+
+
+def _node_text(node: ElementTree.Element) -> str:
+    parts: list[str] = []
+    for child in node.iter():
+        name = _xml_name(child.tag)
+        if name == "t" and child.text:
+            parts.append(child.text)
+        elif name == "tab":
+            parts.append(" ")
+        elif name in {"br", "cr"}:
+            parts.append("\n")
+    return clean_text("".join(parts))
+
+
+def _extract_docx_table(table: ElementTree.Element) -> str | None:
+    rows: list[str] = []
+    for row in _children(table, "tr"):
+        cells: list[str] = []
+        for cell in _children(row, "tc"):
+            cell_text = clean_text("\n".join(_extract_docx_blocks(cell))).replace("\n", " / ")
+            cells.append(cell_text)
+        line = " | ".join(cell for cell in cells if cell)
+        if line:
+            rows.append(line)
+    return "\n".join(rows) if rows else None
+
+
+def _extract_docx_blocks(node: ElementTree.Element) -> list[str]:
+    blocks: list[str] = []
+    for child in list(node):
+        name = _xml_name(child.tag)
+        if name == "p":
+            text = _node_text(child)
+            if text:
+                blocks.append(text)
+        elif name == "tbl":
+            text = _extract_docx_table(child)
+            if text:
+                blocks.append(text)
+        elif name in {"body", "hdr", "ftr", "footnote", "endnote", "comment", "sdt", "sdtContent", "customXml"}:
+            blocks.extend(_extract_docx_blocks(child))
+    return blocks
+
+
+def _docx_part_blocks(xml: bytes) -> list[str]:
+    root = ElementTree.fromstring(xml)
+    body = next((child for child in list(root) if _xml_name(child.tag) == "body"), None)
+    return _extract_docx_blocks(body or root)
+
+
+def _docx_part_names(archive: zipfile.ZipFile, pattern: str) -> list[str]:
+    regex = re.compile(pattern)
+    return sorted(name for name in archive.namelist() if regex.fullmatch(name))
+
+
+def _append_unique_blocks(target: list[str], blocks: list[str], seen: set[str]) -> None:
+    for block in blocks:
+        text = clean_text(block)
+        if not text or text in seen:
+            continue
+        seen.add(text)
+        target.append(text)
+
+
+def _chunk_text(text: str, max_chars: int = 12000) -> list[str]:
+    text = clean_text(text)
+    if not text:
+        return []
+    chunks: list[str] = []
+    current: list[str] = []
+    current_len = 0
+
+    def flush() -> None:
+        nonlocal current, current_len
+        if current:
+            chunks.append(clean_text("\n".join(current)))
+            current = []
+            current_len = 0
+
+    for paragraph in text.split("\n"):
+        paragraph = paragraph.strip()
+        if not paragraph:
+            continue
+        if len(paragraph) > max_chars:
+            flush()
+            for start in range(0, len(paragraph), max_chars):
+                chunks.append(paragraph[start:start + max_chars])
+            continue
+        next_len = current_len + len(paragraph) + (1 if current else 0)
+        if current and next_len > max_chars:
+            flush()
+        current.append(paragraph)
+        current_len += len(paragraph) + (1 if current_len else 0)
+    flush()
+    return chunks
+
+
 def parse_docx(path: Path) -> list[str]:
+    blocks: list[str] = []
+    seen: set[str] = set()
     with zipfile.ZipFile(path) as archive:
         xml = archive.read("word/document.xml")
-    root = ElementTree.fromstring(xml)
-    paragraphs: list[str] = []
-    for paragraph in root.iter():
-        if not paragraph.tag.endswith("}p"):
-            continue
-        parts: list[str] = []
-        for node in paragraph.iter():
-            if node.tag.endswith("}t") and node.text:
-                parts.append(node.text)
-        line = "".join(parts).strip()
-        if line:
-            paragraphs.append(line)
-    if not paragraphs:
+        _append_unique_blocks(blocks, _docx_part_blocks(xml), seen)
+        for part_name in (
+            *_docx_part_names(archive, r"word/header\d+\.xml"),
+            *_docx_part_names(archive, r"word/footer\d+\.xml"),
+            "word/footnotes.xml",
+            "word/endnotes.xml",
+            "word/comments.xml",
+        ):
+            if part_name in archive.namelist():
+                _append_unique_blocks(blocks, _docx_part_blocks(archive.read(part_name)), seen)
+    if not blocks:
         raw = re.sub(r"<[^>]+>", " ", xml.decode("utf-8", errors="ignore"))
-        paragraphs.append(clean_text(raw))
-    return [clean_text("\n".join(paragraphs))]
+        blocks.append(clean_text(raw))
+    return _chunk_text("\n".join(blocks))
 
 
 def parse_pdf(path: Path) -> tuple[list[str], bool, str | None]:
@@ -175,4 +279,3 @@ def fetch_notice(url: str, raw_dir: Path) -> dict[str, Any]:
         "raw_html_path": str(raw_path),
         "raw_text": parser.text(),
     }
-

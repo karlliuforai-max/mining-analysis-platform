@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import json
 import re
 from typing import Any
 
@@ -533,13 +534,36 @@ def _analyze_geology_rules(project_id: str) -> dict[str, Any]:
     return {"fields": len(FIELD_DEFS), "resources": len(resources), "risks": len(risks)}
 
 
+NOTICE_RESULT_KEYS = (
+    "title", "notice_no", "publish_date", "transferor", "trading_platform",
+    "notice_type", "right_type", "mine_name", "mining_right_name", "mining_right_no",
+    "mineral_type", "location", "area", "coordinates", "elevation", "transfer_years",
+    "reserve_summary", "mining_method", "production_scale", "starting_price",
+    "bid_increment", "has_reserve_price", "deposit_amount", "deposit_method",
+    "registration_time", "deposit_deadline", "auction_start_time", "auction_end_time",
+    "qualification_requirements", "application_materials", "payment_requirements",
+    "bank_account", "contact_info", "responsibility_summary", "risk_summary",
+    "risk_items", "is_clean_transfer", "source_quotes",
+)
+
+NOTICE_JSON_KEYS = {"risk_items", "source_quotes"}
+
+
 def notice_prompt(text: str, seed: dict[str, Any]) -> tuple[str, str]:
     system = (
         "你是严谨的矿业权出让公告分析专家。你必须只根据用户提供的公告正文抽取信息，"
         "不知道就填 null，绝不编造。输出必须是合法 JSON，不要 Markdown。"
     )
     user = f"""
-请从以下矿业权出让公告中抽取结构化信息。必须返回 JSON 对象，格式如下：
+请从以下矿业权出让公告中按开发文档要求抽取结构化信息。
+要求：
+- 必须逐字段抽取；公告没有明示的字段填 null，不要根据常识补全。
+- 金额、面积、年限、时间必须保留原文单位和口径。
+- 时间节点要区分报名/申请时间、保证金截止时间、拍卖/挂牌开始时间、拍卖/挂牌截止时间。
+- 风险要拆成 risk_items 数组，覆盖时间、保证金、非净矿、土地/林地/生态红线、搬迁补偿、水电路、资格门槛、政策规划环保安全等。
+- source_quotes 用公告原文短句支撑关键结论，每个短句不超过 120 字。
+
+必须返回 JSON 对象，格式如下：
 
 {{
   "title": "公告标题或 null",
@@ -548,16 +572,22 @@ def notice_prompt(text: str, seed: dict[str, Any]) -> tuple[str, str]:
   "transferor": "出让人或 null",
   "trading_platform": "交易机构/交易平台或 null",
   "notice_type": "拍卖|挂牌|协议|招标|未知",
+  "right_type": "采矿权|探矿权|其他|未知",
   "mine_name": "矿山名称或 null",
   "mining_right_name": "矿业权名称或项目名称或 null",
   "mining_right_no": "矿业权编号或 null",
   "mineral_type": "完整矿种名或 null",
   "location": "地理位置或 null",
   "area": "面积，带单位或 null",
+  "coordinates": "拐点坐标摘要或坐标表原文压缩；没有则 null",
+  "elevation": "开采标高或勘查标高，带单位或 null",
   "transfer_years": "出让年限或 null",
   "reserve_summary": "资源储量摘要或 null",
+  "mining_method": "开采方式或 null",
+  "production_scale": "生产规模或 null",
   "starting_price": "起始价/起拍价，带单位或 null",
   "bid_increment": "加价/增价幅度或 null",
+  "has_reserve_price": "有底价|无底价|未说明",
   "deposit_amount": "保证金金额，带单位或 null",
   "deposit_method": "保证金缴纳方式或 null",
   "registration_time": "报名/申请时间或 null",
@@ -565,12 +595,30 @@ def notice_prompt(text: str, seed: dict[str, Any]) -> tuple[str, str]:
   "auction_start_time": "拍卖/挂牌开始时间或 null",
   "auction_end_time": "拍卖/挂牌截止时间或 null",
   "qualification_requirements": "竞买资格要求摘要或 null",
+  "application_materials": "申请材料/报名材料摘要或 null",
+  "payment_requirements": "成交确认、价款缴纳、服务费等付款要求摘要或 null",
+  "bank_account": "收款账户/开户行/账号摘要或 null",
+  "contact_info": "联系人、联系电话、联系地址或 null",
+  "responsibility_summary": "土地、林地、生态红线、搬迁补偿、水、电、路、地表附着物、安全环保等责任说明；没有则 null",
   "risk_summary": "风险提示摘要，特别关注净矿、土地、林地、生态红线、农户沟通与赔偿、交通、水、电、安全环保责任等；没有则 null",
+  "risk_items": [
+    {{
+      "risk_type": "时间节点|保证金|非净矿|土地林地|生态红线|搬迁补偿|水电路|资格门槛|政策规划|环保安全|资源价款|其他",
+      "level": "高|中|低",
+      "title": "风险标题",
+      "description": "风险说明",
+      "evidence": "公告原文依据",
+      "suggestion": "建议核查事项"
+    }}
+  ],
   "is_clean_transfer": "净矿|非净矿|未说明",
   "source_quotes": {{
+    "target": "矿业权标的原文短句",
     "risk_summary": "风险提示原文短句",
     "time_nodes": "时间节点原文短句",
-    "price": "价格保证金原文短句"
+    "price": "价格保证金原文短句",
+    "qualification": "资格要求原文短句",
+    "responsibility": "责任说明原文短句"
   }}
 }}
 
@@ -594,18 +642,13 @@ def analyze_notice_text(text: str, seed: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(result, dict):
         raise ValueError("DeepSeek 公告分析结果不是 JSON 对象")
     data = {**seed}
-    for key in (
-        "title", "notice_no", "publish_date", "transferor", "trading_platform",
-        "notice_type", "mine_name", "mining_right_name", "mining_right_no",
-        "mineral_type", "location", "area", "transfer_years", "reserve_summary",
-        "starting_price", "bid_increment", "deposit_amount", "deposit_method",
-        "registration_time", "deposit_deadline", "auction_start_time",
-        "auction_end_time", "qualification_requirements", "risk_summary",
-        "is_clean_transfer",
-    ):
+    for key in NOTICE_RESULT_KEYS:
         value = result.get(key)
         if value not in ("", None):
-            data[key] = str(value)
+            if key in NOTICE_JSON_KEYS and isinstance(value, (list, dict)):
+                data[key] = json.dumps(value, ensure_ascii=False)
+            else:
+                data[key] = str(value)
         elif key not in data:
             data[key] = None
     data["analysis_provider"] = "deepseek"
@@ -618,12 +661,34 @@ def _analyze_notice_text_rules(text: str, seed: dict[str, Any]) -> dict[str, Any
     notice_type = "拍卖" if "拍卖" in compact[:1000] else "挂牌" if "挂牌" in compact[:1000] else "协议" if "协议" in compact[:1000] else "未知"
     risk_text = first_match(compact, [r"风险提示\s*(.*?)(?:[一二三四五六七八九十]、|失信|其他需要说明|银行账号|$)"])
     is_clean = "非净矿" if "非净矿" in compact else "净矿" if "净矿出让" in compact else "未说明"
+    responsibility = first_match(compact, [r"((?:土地|林地|生态红线|搬迁|补偿|水|电|路|道路|地表附着物|安全|环保)[^。；;]{20,360})"])
+    risk_items = []
+    for risk_type, keyword, level, suggestion in (
+        ("时间节点", "报名", "中", "核对报名、保证金、竞价截止时间并设置提醒。"),
+        ("保证金", "保证金", "中", "复核保证金金额、账户、到账截止时间和退款规则。"),
+        ("非净矿", "非净矿", "高", "重点核查土地、林地、搬迁补偿和地方协调责任。"),
+        ("土地林地", "林地", "高", "核查林地审批、土地使用和补偿义务。"),
+        ("环保安全", "环保", "中", "核查环保、安全生产、生态修复和政策规划约束。"),
+    ):
+        evidence = snippet(compact, keyword, 120)
+        if evidence:
+            risk_items.append(
+                {
+                    "risk_type": risk_type,
+                    "level": level,
+                    "title": f"{risk_type}事项需复核",
+                    "description": evidence,
+                    "evidence": evidence,
+                    "suggestion": suggestion,
+                }
+            )
     return {
         **seed,
         "title": title,
         "notice_no": first_match(compact, [r"公告文号\s*[：:]\s*([^\s）)]+)", r"([^\s]{2,20}〔20\d{2}〕\d+号)"]),
         "publish_date": seed.get("publish_date") or first_match(compact, [r"发布时间[：: ]+([0-9]{4}[-年][0-9]{1,2}[-月][0-9]{1,2}(?:\s+[0-9:]+)?)", r"发布日期[：: ]+([0-9]{4}[-年][0-9]{1,2}[-月][0-9]{1,2}(?:\s+[0-9:]+)?)"]),
         "notice_type": notice_type,
+        "right_type": first_match(compact, [r"(采矿权|探矿权)"]),
         "transferor": first_match(compact, [r"出让人\s*名称\s*[：:]\s*([^\s。；;]{2,80})", r"出让人[：:]\s*([^\s。；;]{2,80})"]),
         "trading_platform": first_match(compact, [r"(?:交易平台|交易机构)\s*名称\s*[：:]\s*([^\s。；;]{2,100})", r"交易机构[：:]\s*([^\s。；;]{2,100})"]),
         "mine_name": first_match(compact, [r"矿山名称\s*[：:]\s*([^\s。；;]{2,100})"]),
@@ -632,10 +697,15 @@ def _analyze_notice_text_rules(text: str, seed: dict[str, Any]) -> dict[str, Any
         "mineral_type": first_match(compact, [r"(?:开采矿种|矿种)\s*[：:]\s*([^\s。；;]{1,40})"]),
         "location": first_match(compact, [r"地理位置\s*[：:]\s*([^\s。；;]{2,120})"]),
         "area": first_match(compact, [r"面积(?:（[^）]+）)?\s*[：:]\s*([0-9.]+\s*(?:平方千米|平方公里|km2)?)"]),
+        "coordinates": first_match(compact, [r"(拐点(?:坐标|编号)?[^。；;]{20,500})"]),
+        "elevation": first_match(compact, [r"(?:开采标高|勘查标高)\s*[：:]\s*([^。；;]{2,80})"]),
         "transfer_years": first_match(compact, [r"出让年限(?:（年）)?\s*[：:]\s*([0-9.]+\s*年?)", r"拟出让年限(?:（年）)?\s*[：:]\s*([0-9.]+\s*年?)"]),
         "reserve_summary": first_match(compact, [r"资源储量\s*[：:]\s*([^。；;]{5,260})"]),
+        "mining_method": first_match(compact, [r"开采方式\s*[：:]\s*([^。；;]{2,40})"]),
+        "production_scale": first_match(compact, [r"生产规模\s*[：:]\s*([^。；;]{2,80})"]),
         "starting_price": first_match(compact, [r"(?:起始价|起拍价)(?:（万元）)?\s*[：:]\s*([0-9.]+\s*万元?)"]),
         "bid_increment": first_match(compact, [r"(?:增价幅度|加价幅度)(?:（万元/次）)?\s*[：:]\s*([0-9.]+\s*万元?/?.*?)\s"]),
+        "has_reserve_price": "无底价" if "无底价" in compact else "有底价" if "有底价" in compact or "保留底价" in compact else "未说明",
         "deposit_amount": first_match(compact, [r"保证金金额(?:（万元）)?\s*[：:]\s*([0-9.]+\s*万元?)", r"竞买保证金\s*([0-9.]+\s*万元?)"]),
         "deposit_method": first_match(compact, [r"保证金[^。；;]{0,20}(缴纳|交纳)[^。；;]{0,180}"]),
         "registration_time": first_match(compact, [r"(?:申请人|竞买申请人).*?(20\d{2}[-年]\d{1,2}[-月]\d{1,2}.*?至.*?(?:止|前|00))"]),
@@ -643,6 +713,22 @@ def _analyze_notice_text_rules(text: str, seed: dict[str, Any]) -> dict[str, Any
         "auction_start_time": first_match(compact, [r"(?:挂牌期限|挂牌时间|拍卖时间)[：:]\s*(20\d{2}[-年]\d{1,2}[-月]\d{1,2}[^。；;]{0,80})"]),
         "auction_end_time": first_match(compact, [r"(?:挂牌截止|拍卖截止)[：:]\s*(20\d{2}[-年]\d{1,2}[-月]\d{1,2}[^。；;]{0,80})"]),
         "qualification_requirements": first_match(compact, [r"竞买人资格要求\s*(.*?)(?:[一二三四五六七八九十]、|申请|挂牌|拍卖|$)"]),
+        "application_materials": first_match(compact, [r"(?:申请材料|报名材料|提交材料)\s*[：:：]?\s*(.*?)(?:[一二三四五六七八九十]、|资格|保证金|挂牌|拍卖|$)"]),
+        "payment_requirements": first_match(compact, [r"(?:成交确认|价款缴纳|出让收益|服务费|交易服务费)[^。；;]{20,360}"]),
+        "bank_account": first_match(compact, [r"(?:开户行|开户银行|账户名称|账号)[^。；;]{10,260}"]),
+        "contact_info": first_match(compact, [r"(?:联系人|联系电话|联系方式)[^。；;]{4,220}"]),
+        "responsibility_summary": responsibility,
         "risk_summary": risk_text,
+        "risk_items": json.dumps(risk_items, ensure_ascii=False),
         "is_clean_transfer": is_clean,
+        "source_quotes": json.dumps(
+            {
+                "risk_summary": risk_text,
+                "time_nodes": first_match(compact, [r"(?:报名|申请|保证金|挂牌|拍卖)[^。；;]{20,220}"]),
+                "price": first_match(compact, [r"(?:起始价|起拍价|保证金|增价幅度)[^。；;]{10,220}"]),
+                "qualification": first_match(compact, [r"竞买人资格要求[^。；;]{10,220}"]),
+                "responsibility": responsibility,
+            },
+            ensure_ascii=False,
+        ),
     }

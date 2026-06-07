@@ -227,6 +227,11 @@ dialog select,
   font-weight: 700;
 }
 
+.status-badge-warning {
+  background: #fef0c7;
+  color: var(--amber);
+}
+
 .empty-state,
 .project-panel,
 dialog {
@@ -425,6 +430,102 @@ td select {
   line-height: 1.55;
 }
 
+.notice-summary-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  margin-top: 12px;
+  color: #344054;
+  font-size: 13px;
+}
+
+.notice-detail {
+  display: grid;
+  gap: 16px;
+  margin-top: 14px;
+}
+
+.notice-section {
+  display: grid;
+  gap: 10px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.notice-section h4 {
+  margin: 0;
+  color: #213040;
+}
+
+.notice-field-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(180px, 1fr));
+  gap: 10px 14px;
+}
+
+.notice-field {
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+}
+
+.notice-field span {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.notice-field strong {
+  color: #1f2933;
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.notice-field-empty strong {
+  color: #98a2b3;
+  font-weight: 500;
+}
+
+.notice-risk-list {
+  display: grid;
+  gap: 8px;
+  margin: 2px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.notice-risk-list li {
+  border-left: 3px solid var(--amber);
+  padding-left: 10px;
+}
+
+.notice-risk-list strong,
+.notice-risk-list span {
+  display: block;
+}
+
+.notice-risk-list span {
+  color: var(--muted);
+  font-size: 12px;
+  margin-top: 2px;
+}
+
+.notice-links {
+  margin-top: 14px;
+  font-size: 13px;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+.notice-links a {
+  color: var(--blue);
+  font-weight: 650;
+  text-decoration: none;
+}
+
 .level {
   padding: 4px 8px;
   border-radius: 999px;
@@ -456,13 +557,75 @@ td select {
   background: #dce6e0;
 }
 
-.map-grid {
+.map-shell::before {
+  content: "";
   position: absolute;
   inset: 0;
   background-image:
     linear-gradient(rgba(31, 41, 51, 0.08) 1px, transparent 1px),
     linear-gradient(90deg, rgba(31, 41, 51, 0.08) 1px, transparent 1px);
   background-size: 42px 42px;
+}
+
+.map-tiles,
+.map-overlay {
+  position: absolute;
+  inset: 0;
+}
+
+.map-tiles img {
+  position: absolute;
+  width: 256px;
+  height: 256px;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+.map-overlay {
+  z-index: 2;
+  pointer-events: none;
+}
+
+.mine-polygon {
+  fill: rgba(47, 111, 237, 0.22);
+  stroke: #1d4ed8;
+  stroke-width: 3;
+  stroke-linejoin: round;
+}
+
+.mine-polygon-1 {
+  fill: rgba(15, 118, 110, 0.22);
+  stroke: var(--green);
+}
+
+.mine-polygon-2 {
+  fill: rgba(183, 121, 31, 0.22);
+  stroke: var(--amber);
+}
+
+.mine-point {
+  fill: #fff;
+  stroke: #17212b;
+  stroke-width: 2;
+}
+
+.mine-point-label {
+  fill: #17212b;
+  paint-order: stroke;
+  stroke: #fff;
+  stroke-width: 4;
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.mine-name-label {
+  text-anchor: middle;
+  fill: #17212b;
+  paint-order: stroke;
+  stroke: #fff;
+  stroke-width: 5;
+  font-size: 13px;
+  font-weight: 800;
 }
 
 .map-panel {
@@ -474,6 +637,9 @@ td select {
   border: 1px solid var(--line);
   border-radius: 8px;
   padding: 14px;
+  z-index: 3;
+  max-height: calc(100% - 36px);
+  overflow: auto;
 }
 
 .map-panel p {
@@ -481,9 +647,42 @@ td select {
   line-height: 1.55;
 }
 
+.map-points {
+  display: grid;
+  gap: 6px;
+  margin-top: 10px;
+  font-size: 12px;
+}
+
+.map-points div {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr);
+  gap: 8px;
+  padding: 6px 0;
+  border-top: 1px solid var(--line);
+}
+
+.map-points span {
+  color: var(--muted);
+  font-weight: 700;
+}
+
+.map-points strong {
+  overflow-wrap: anywhere;
+}
+
+.map-attribution {
+  margin-bottom: 0;
+  font-size: 11px;
+}
+
 dialog {
-  width: min(480px, calc(100% - 32px));
+  width: min(520px, calc(100% - 32px));
   padding: 20px;
+}
+
+#settingsDialog {
+  width: min(640px, calc(100% - 32px));
 }
 
 dialog::backdrop {
@@ -491,12 +690,70 @@ dialog::backdrop {
 }
 
 dialog h3 {
-  margin: 0 0 14px;
+  margin: 0;
 }
 
 dialog form {
   display: grid;
   gap: 12px;
+}
+
+.settings-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  align-items: flex-start;
+}
+
+.settings-head p {
+  margin: 6px 0 0;
+  line-height: 1.45;
+}
+
+.settings-status {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.settings-status div {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #f8fafc;
+  padding: 10px;
+}
+
+.settings-status span {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+  margin-bottom: 4px;
+}
+
+.settings-status strong {
+  display: block;
+  min-height: 20px;
+  overflow-wrap: anywhere;
+}
+
+.input-action {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+
+.settings-inline-actions {
+  min-height: 34px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  justify-content: space-between;
+}
+
+.settings-inline-actions span {
+  text-align: right;
+  overflow-wrap: anywhere;
 }
 
 .dialog-actions {
@@ -543,7 +800,40 @@ dialog form {
   .form-grid,
   .split-grid,
   .upload-strip,
-  .notice-strip {
+  .notice-strip,
+  .notice-field-grid,
+  .settings-status {
     grid-template-columns: 1fr;
+  }
+
+  .topbar,
+  .topbar-actions,
+  .notice-links,
+  .settings-head,
+  .settings-inline-actions,
+  .dialog-actions {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .input-action {
+    grid-template-columns: 1fr;
+  }
+
+  .settings-inline-actions span {
+    text-align: left;
+  }
+
+  .map-shell {
+    min-height: 620px;
+  }
+
+  .map-panel {
+    left: 12px;
+    right: 12px;
+    top: auto;
+    bottom: 12px;
+    width: auto;
+    max-height: 260px;
   }
 }
