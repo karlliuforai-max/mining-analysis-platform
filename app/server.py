@@ -11,14 +11,14 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
 try:
-    from .analysis import analyze_geology, analyze_notice_text
+    from .analysis import analyze_geology, analyze_notice_text, extract_project_coordinate_sources
     from .db import UPLOAD_DIR, connect, init_db, new_id, now, row_to_dict, rows_to_dicts
     from .llm import test_deepseek_connection
     from .parsers import fetch_notice, parse_document
     from .reports import generate_summary_report
     from .settings import load_settings, save_settings
 except ImportError:
-    from analysis import analyze_geology, analyze_notice_text
+    from analysis import analyze_geology, analyze_notice_text, extract_project_coordinate_sources
     from db import UPLOAD_DIR, connect, init_db, new_id, now, row_to_dict, rows_to_dicts
     from llm import test_deepseek_connection
     from parsers import fetch_notice, parse_document
@@ -225,6 +225,8 @@ class AppHandler(BaseHTTPRequestHandler):
             with connect() as conn:
                 rows = conn.execute("SELECT * FROM risks WHERE project_id = ? ORDER BY CASE level WHEN '高' THEN 1 WHEN '中' THEN 2 WHEN '低' THEN 3 ELSE 4 END, created_at DESC", (segments[2],)).fetchall()
             return self.send_json({"items": rows_to_dicts(rows)})
+        if len(segments) == 4 and segments[:2] == ["api", "projects"] and segments[3] == "document-coordinates":
+            return self.send_json({"items": extract_project_coordinate_sources(segments[2])})
         if len(segments) == 4 and segments[:2] == ["api", "projects"] and segments[3] == "auction-notices":
             with connect() as conn:
                 rows = conn.execute("SELECT * FROM auction_notices WHERE project_id = ? ORDER BY created_at DESC", (segments[2],)).fetchall()

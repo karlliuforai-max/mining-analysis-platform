@@ -53,6 +53,8 @@ FIELD_DEFS = [
     ("right", "right_no", "矿权编号", [r"(?:采矿许可证|许可证|矿权编号|证号)\s*[，,:： ]+\s*([A-Z0-9]{8,})"]),
     ("right", "valid_until", "矿权截止日期", [r"有效期至\s*([0-9]{4}\s*年\s*[0-9]{1,2}\s*月\s*[0-9]{1,2}\s*日)"]),
     ("right", "area", "矿区面积", [r"矿区面积\s*[：: ]+\s*([0-9.]+\s*(?:km2|平方千米|平方公里))", r"面积\s*[：:]\s*([0-9.]+\s*(?:km2|平方千米|平方公里))"]),
+    ("right", "coordinates", "矿区拐点坐标", [r"((?:拐点|矿区范围|范围坐标|坐标表)[^。；;]{20,1200})"]),
+    ("right", "coordinate_system", "坐标系统", [r"((?:2000国家大地坐标系|西安80坐标系|北京54坐标系|CGCS\s*2000|WGS\s*84|经纬度坐标)[^。；;]{0,80})"]),
     ("resource", "mineral_type", "矿种", [r"开采主矿种\s*([^\n\r。；;]{1,40})", r"开采矿种\s*[：:]\s*([^\n\r。；;]{1,40})", r"矿种\s*[：:]\s*([^\n\r。；;]{1,40})"]),
     ("resource", "resource_summary", "资源量情况", [r"((?:保有|查明|探明|控制|推断|合计)[^。；;]{10,260}(?:万吨|千吨|万m3|万立方米))"]),
     ("development", "mining_method", "开采方式", [r"开采方式\s*[：: ]+\s*(露天\+地下|露天开采|地下开采|露天|地下)", r"(露天开采|地下开采)"]),
@@ -75,6 +77,114 @@ def collect_project_text(project_id: str) -> str:
             (project_id,),
         ).fetchall()
     return "\n".join(row["text"] for row in rows)
+
+
+def _coordinate_system(text: str) -> str | None:
+    match = re.search(
+        r"(2000\s*国家大地坐标系|CGCS\s*2000|1980\s*西安坐标系|西安\s*80\s*坐标系|1954\s*北京坐标系|北京\s*54\s*坐标系|WGS\s*84|经纬度坐标)",
+        text,
+        re.I,
+    )
+    return normalize_space(match.group(1)) if match else None
+
+
+def _coordinate_score(text: str) -> int:
+    score = len(re.findall(r"-?\d+(?:\.\d+)?", text))
+    if re.search(r"2000\s*国家大地坐标系|CGCS\s*2000", text, re.I):
+        score += 120
+    if re.search(r"现持有|新采矿许可证|采矿权范围|矿山拐点|矿山拐点坐标表|本次为采矿证延续", text):
+        score += 100
+    if re.search(r"矿区范围由\s*\d+\s*个拐点|矿区范围拐点坐标", text):
+        score += 60
+    if re.search(r"资源量估算范围|保有资源量估算范围", text):
+        score -= 50
+    if re.search(r"1954\s*北京|北京\s*54|1980\s*西安|西安\s*80", text):
+        score -= 20
+    if "拐点" in text:
+        score += 20
+    return score
+
+
+def _clean_coordinate_text(text: str) -> str:
+    lines = [normalize_space(line) for line in text.splitlines() if normalize_space(line)]
+    first_table_line = -1
+    for index, line in enumerate(lines):
+        if re.search(r"拐点号|序号\s*[| ]+X|X\s*[（(]?m[）)]?\s*[| ]+Y|坐标表", line, re.I):
+            first_table_line = index
+            break
+    if first_table_line > 0:
+        previous_line = lines[first_table_line - 1]
+        title_line = first_table_line - 1 if "坐标" in previous_line or (re.search(r"表\s*\d", previous_line) and len(previous_line) <= 80) else first_table_line
+        lines = lines[title_line:]
+    last_coord_line = -1
+    for index, line in enumerate(lines):
+        nums = [float(item) for item in re.findall(r"-?\d+(?:\.\d+)?", line)]
+        for left, right in zip(nums, nums[1:]):
+            if 1500000 <= left <= 6000000 and 10000000 <= right <= 50000000:
+                last_coord_line = index
+                break
+    if last_coord_line >= 0:
+        lines = lines[: last_coord_line + 1]
+    return "\n".join(lines)[:1800]
+
+
+def _coordinate_sources_from_rows(rows: list[Any], limit: int = 6) -> list[dict[str, Any]]:
+    candidates: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for row in rows:
+        text = str(row["text"] or "")
+        if not re.search(r"坐标|拐点|矿区范围", text):
+            continue
+        for match in re.finditer(r"(?:表\s*\d[-\d]*\s*)?[\s\S]{0,120}(?:拐点坐标|范围坐标|坐标表|矿山直角坐标|中心点坐标)[\s\S]{0,1800}", text):
+            raw = _clean_coordinate_text(match.group(0))
+            if len(re.findall(r"-?\d+(?:\.\d+)?", raw)) < 4:
+                continue
+            key = re.sub(r"\s+", "", raw[:500])
+            if key in seen:
+                continue
+            seen.add(key)
+            candidates.append(
+                {
+                    "file_name": row["file_name"],
+                    "page_number": row["page_number"],
+                    "title": first_match(raw, [r"(表\s*\d[-\d]*\s*[^\n]{0,80}(?:坐标|范围)[^\n]{0,80})"]) or "资料坐标",
+                    "coordinate_system": _coordinate_system(raw),
+                    "raw_coordinates": raw,
+                    "score": _coordinate_score(raw),
+                }
+            )
+    candidates.sort(key=lambda item: item["score"], reverse=True)
+    for index, item in enumerate(candidates[:limit], start=1):
+        item["id"] = f"doccoord_{index}"
+        item.pop("score", None)
+    return candidates[:limit]
+
+
+def extract_project_coordinate_sources(project_id: str, conn: Any | None = None, limit: int = 6) -> list[dict[str, Any]]:
+    sql = """
+        SELECT f.file_name, p.page_number, p.text
+        FROM document_pages p
+        JOIN project_files f ON f.id = p.file_id
+        WHERE f.project_id = ?
+          AND (p.text LIKE '%坐标%' OR p.text LIKE '%拐点%' OR p.text LIKE '%矿区范围%')
+        ORDER BY f.created_at, p.page_number
+    """
+    if conn is not None:
+        return _coordinate_sources_from_rows(conn.execute(sql, (project_id,)).fetchall(), limit)
+    with connect() as active_conn:
+        return _coordinate_sources_from_rows(active_conn.execute(sql, (project_id,)).fetchall(), limit)
+
+
+def upsert_project_coordinate_fields(conn: Any, project_id: str) -> int:
+    sources = extract_project_coordinate_sources(project_id, conn, limit=1)
+    if not sources:
+        return 0
+    source = sources[0]
+    refs = [{"file": source.get("file_name"), "page": source.get("page_number"), "quote": source.get("raw_coordinates")}]
+    upsert_field(conn, project_id, "right", "coordinates", "矿区拐点坐标", source.get("raw_coordinates"), 0.72, refs)
+    if source.get("coordinate_system"):
+        upsert_field(conn, project_id, "right", "coordinate_system", "坐标系统", source.get("coordinate_system"), 0.72, refs)
+    return 1
 
 
 def extract_resources(text: str) -> list[dict[str, Any]]:
@@ -156,6 +266,7 @@ def ai_context(text: str, max_chars: int = 90000) -> str:
         return compact
     keywords = [
         "报告名称", "编制单位", "矿权", "采矿许可证", "探矿权", "矿种", "资源量",
+        "拐点", "坐标", "矿区范围", "范围坐标", "2000国家大地坐标系", "CGCS2000",
         "探明资源量", "控制资源量", "推断资源量", "保有资源量", "矿体", "品位",
         "开采方式", "生产规模", "服务年限", "水文地质", "工程地质", "环境地质",
         "风险", "结论", "建议",
@@ -186,6 +297,8 @@ EXPECTED_FIELDS = [
     ("right", "right_no", "矿权编号"),
     ("right", "valid_until", "矿权截止日期"),
     ("right", "area", "矿区面积"),
+    ("right", "coordinates", "矿区拐点坐标"),
+    ("right", "coordinate_system", "坐标系统"),
     ("resource", "mineral_type", "矿种"),
     ("resource", "resource_summary", "资源量情况"),
     ("development", "mining_method", "开采方式"),
@@ -253,6 +366,12 @@ def geology_prompt(text: str) -> tuple[str, str]:
 - 331、111、122b 等计入 measured
 - 总计资源量计入 total
 - 所有资源量优先抽取保有资源量，并保留单位和口径
+
+坐标抽取规则：
+- 如果资料中有矿区范围、拐点坐标、勘查区块坐标、开采范围坐标表，必须抽取到“矿区拐点坐标”。
+- 坐标值必须保留原文顺序、点号、经纬度/XY 数值和单位，不要改写或省略。
+- 如果资料明示坐标系统，例如 2000 国家大地坐标系、CGCS2000、WGS84、西安80、北京54，也必须抽取到“坐标系统”。
+- 若坐标是经纬度，优先保留为“点号,经度,纬度”的紧凑格式；若是平面坐标，保留原文表格摘要。
 
 资料内容：
 {ai_context(text)}
@@ -350,6 +469,7 @@ def _save_geology_ai_result(project_id: str, result: dict[str, Any]) -> dict[str
         for module, key, label in EXPECTED_FIELDS:
             if key not in seen_keys:
                 upsert_field(conn, project_id, module, key, label, None, 0.0, [])
+        upsert_project_coordinate_fields(conn, project_id)
 
         for item in resources:
             if not isinstance(item, dict):
@@ -464,6 +584,7 @@ def _analyze_geology_rules(project_id: str) -> dict[str, Any]:
             value = first_match(compact, patterns)
             refs = [{"quote": snippet(compact, value[:12])}] if value else []
             upsert_field(conn, project_id, module, key, label, value, 0.55 if value else 0.1, refs)
+        upsert_project_coordinate_fields(conn, project_id)
 
         resources = extract_resources(compact)
         replace_project_resources(conn, project_id, resources)

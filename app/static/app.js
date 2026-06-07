@@ -6,15 +6,34 @@ const state = {
   resources: [],
   risks: [],
   notices: [],
+  documentCoordinates: [],
   reports: [],
   settings: null,
   activeTab: 'overview',
   mapView: null,
+  mapLayer: 'street',
+  mapDrag: null,
+  mapLastWheelAt: 0,
+  mapPanelCollapsed: true,
+  analysisBusy: false,
 };
 
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => Array.from(document.querySelectorAll(selector));
 const DEFAULT_DEEPSEEK_BASE_URL = 'https://api.deepseek.com';
+const MAP_TILE_SIZE = 256;
+const MAP_MIN_ZOOM = 3;
+const MAP_MAX_ZOOM = 19;
+const MAP_TILE_PROVIDERS = {
+  street: {
+    attribution: '底图 © OpenStreetMap contributors',
+    url: (zoom, x, y) => `https://tile.openstreetmap.org/${zoom}/${x}/${y}.png`,
+  },
+  satellite: {
+    attribution: '影像 © Esri, Maxar, Earthstar Geographics and the GIS User Community',
+    url: (zoom, x, y) => `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${zoom}/${y}/${x}`,
+  },
+};
 
 async function api(path, options = {}) {
   const headers = options.body instanceof FormData ? {} : { 'Content-Type': 'application/json' };
@@ -27,12 +46,14 @@ async function api(path, options = {}) {
   return data;
 }
 
-function toast(message) {
+function toast(message, options = {}) {
   const node = $('#toast');
   node.textContent = message;
   node.classList.remove('hidden');
   clearTimeout(window.__toastTimer);
-  window.__toastTimer = setTimeout(() => node.classList.add('hidden'), 2600);
+  if (!options.sticky) {
+    window.__toastTimer = setTimeout(() => node.classList.add('hidden'), 2600);
+  }
 }
 
 function compact(value, fallback = '未填写') {
@@ -160,8 +181,17 @@ function renderProjectList() {
 
 async function selectProject(projectId) {
   state.current = await api(`/api/projects/${projectId}`);
+  state.files = [];
+  state.fields = [];
+  state.resources = [];
+  state.risks = [];
+  state.notices = [];
+  state.documentCoordinates = [];
+  state.reports = [];
+  state.mapView = null;
   renderCurrent();
-  await Promise.all([loadFiles(), loadFields(), loadResources(), loadRisks(), loadNotices(), loadReports()]);
+  await Promise.all([loadFiles(), loadFields(), loadResources(), loadRisks(), loadNotices(), loadDocumentCoordinates(), loadReports()]);
+  if (state.activeTab === 'map') renderMapSummary();
 }
 
 function renderCurrent() {
@@ -182,6 +212,7 @@ function renderCurrent() {
   $$('[data-project-field]').forEach((input) => {
     input.value = state.current[input.dataset.projectField] || '';
   });
+  renderAnalysisBusy();
 }
 
 async function createProject(event) {
@@ -211,6 +242,7 @@ async function deleteCurrentProject() {
   state.resources = [];
   state.risks = [];
   state.notices = [];
+  state.documentCoordinates = [];
   state.reports = [];
   renderCurrent();
   toast('项目已删除');
@@ -285,6 +317,7 @@ async function loadFields() {
   const data = await api(`/api/projects/${state.current.id}/fields`);
   state.fields = data.items || [];
   renderFields();
+  if (state.activeTab === 'map') renderMapSummary();
 }
 
 function renderFields() {
@@ -356,10 +389,25 @@ async function ignoreRisk(riskId) {
 
 async function runAnalysis() {
   if (!state.current) return;
-  toast('正在调用 DeepSeek 分析，请稍候');
-  const result = await api(`/api/projects/${state.current.id}/analysis/geology`, { method: 'POST' });
-  toast(`DeepSeek 分析完成：字段 ${result.fields}，资源量 ${result.resources}，风险 ${result.risks}`);
-  await selectProject(state.current.id);
+  if (state.analysisBusy) return;
+  state.analysisBusy = true;
+  renderAnalysisBusy();
+  toast('DeepSeek 分析中，请稍候...', { sticky: true });
+  try {
+    const result = await api(`/api/projects/${state.current.id}/analysis/geology`, { method: 'POST' });
+    toast(`DeepSeek 分析完成：字段 ${result.fields}，资源量 ${result.resources}，风险 ${result.risks}`);
+    await selectProject(state.current.id);
+  } finally {
+    state.analysisBusy = false;
+    renderAnalysisBusy();
+  }
+}
+
+function renderAnalysisBusy() {
+  const button = $('#runAnalysisBtn');
+  if (!button) return;
+  button.disabled = state.analysisBusy;
+  button.textContent = state.analysisBusy ? 'DeepSeek分析中...' : '运行分析';
 }
 
 async function loadNotices() {
@@ -369,6 +417,13 @@ async function loadNotices() {
   state.mapView = null;
   renderNotices();
   renderMapSummary();
+}
+
+async function loadDocumentCoordinates() {
+  if (!state.current) return;
+  const data = await api(`/api/projects/${state.current.id}/document-coordinates`);
+  state.documentCoordinates = data.items || [];
+  if (state.activeTab === 'map') renderMapSummary();
 }
 
 function renderNotices() {
@@ -573,51 +628,247 @@ function isLikelyLonLat(lon, lat) {
   return lon >= -180 && lon <= 180 && lat >= -85 && lat <= 85;
 }
 
-function parseCoordinateText(text) {
-  if (!text) return [];
-  const values = Array.from(String(text).matchAll(/-?\d+(?:\.\d+)?/g), (match) => Number(match[0]))
+function isLikelyParsedLonLat(lon, lat) {
+  return isLikelyLonLat(lon, lat) && (Math.abs(lon) > 10 || Math.abs(lat) > 10);
+}
+
+function isLikelyProjectedXY(x, y) {
+  return x >= 1500000 && x <= 6000000 && y >= 10000000 && y <= 50000000;
+}
+
+function ellipsoidForCoordinateSystem(coordinateSystem = '') {
+  if (/北京|1954|54/.test(coordinateSystem)) return { a: 6378245, f: 1 / 298.3 };
+  if (/西安|1980|80/.test(coordinateSystem)) return { a: 6378140, f: 1 / 298.257 };
+  return { a: 6378137, f: 1 / 298.257222101 };
+}
+
+function centralMeridianForZone(zone, coordinateSystem = '') {
+  if (zone <= 23 || /北京|1954|54/.test(coordinateSystem)) return zone * 6 - 3;
+  return zone * 3;
+}
+
+function projectedToLonLat(x, y, coordinateSystem = '') {
+  const zone = Math.floor(y / 1000000);
+  if (zone < 13 || zone > 45) return null;
+  const falseEasting = y - zone * 1000000;
+  const easting = falseEasting - 500000;
+  const centralMeridian = centralMeridianForZone(zone, coordinateSystem);
+  const { a, f } = ellipsoidForCoordinateSystem(coordinateSystem);
+  const e2 = f * (2 - f);
+  const ep2 = e2 / (1 - e2);
+  const mu = x / (a * (1 - e2 / 4 - (3 * e2 ** 2) / 64 - (5 * e2 ** 3) / 256));
+  const e1 = (1 - Math.sqrt(1 - e2)) / (1 + Math.sqrt(1 - e2));
+  const fp = mu
+    + (3 * e1 / 2 - 27 * e1 ** 3 / 32) * Math.sin(2 * mu)
+    + (21 * e1 ** 2 / 16 - 55 * e1 ** 4 / 32) * Math.sin(4 * mu)
+    + (151 * e1 ** 3 / 96) * Math.sin(6 * mu)
+    + (1097 * e1 ** 4 / 512) * Math.sin(8 * mu);
+  const sinFp = Math.sin(fp);
+  const cosFp = Math.cos(fp);
+  const tanFp = Math.tan(fp);
+  const c1 = ep2 * cosFp ** 2;
+  const t1 = tanFp ** 2;
+  const n1 = a / Math.sqrt(1 - e2 * sinFp ** 2);
+  const r1 = (a * (1 - e2)) / ((1 - e2 * sinFp ** 2) ** 1.5);
+  const d = easting / n1;
+  const latRad = fp - (n1 * tanFp / r1) * (
+    d ** 2 / 2
+    - (5 + 3 * t1 + 10 * c1 - 4 * c1 ** 2 - 9 * ep2) * d ** 4 / 24
+    + (61 + 90 * t1 + 298 * c1 + 45 * t1 ** 2 - 252 * ep2 - 3 * c1 ** 2) * d ** 6 / 720
+  );
+  const lonRad = (centralMeridian * Math.PI) / 180 + (
+    d
+    - (1 + 2 * t1 + c1) * d ** 3 / 6
+    + (5 - 2 * c1 + 28 * t1 - 3 * c1 ** 2 + 8 * ep2 + 24 * t1 ** 2) * d ** 5 / 120
+  ) / cosFp;
+  const lon = (lonRad * 180) / Math.PI;
+  const lat = (latRad * 180) / Math.PI;
+  return isLikelyLonLat(lon, lat) ? { lon, lat } : null;
+}
+
+function pointFromNumberTriple(id, first, second, coordinateSystem = '') {
+  if (!Number.isInteger(id) || id <= 0 || id > 999) return null;
+  if (isLikelyParsedLonLat(first, second)) return { id: String(id), lon: first, lat: second };
+  if (isLikelyParsedLonLat(second, first)) return { id: String(id), lon: second, lat: first };
+  if (isLikelyProjectedXY(first, second)) {
+    const converted = projectedToLonLat(first, second, coordinateSystem);
+    if (converted) return { id: String(id), ...converted, converted: true };
+  }
+  return null;
+}
+
+function numericValues(text) {
+  return Array.from(String(text).matchAll(/-?\d+(?:\.\d+)?/g), (match) => Number(match[0]))
     .filter((value) => Number.isFinite(value));
-  const points = [];
-  const addPoint = (point) => {
-    const duplicate = points.some((item) => Math.abs(item.lon - point.lon) < 1e-8 && Math.abs(item.lat - point.lat) < 1e-8);
-    if (!duplicate) points.push(point);
-  };
-  if (values.length >= 6) {
-    for (let i = 0; i + 2 < values.length; i += 3) {
-      const [id, lon, lat] = [values[i], values[i + 1], values[i + 2]];
-      if (Number.isInteger(id) && id >= 0 && id < 10000 && isLikelyLonLat(lon, lat)) {
-        addPoint({ id: String(id), lon, lat });
-      } else if (Number.isInteger(id) && id >= 0 && id < 10000 && isLikelyLonLat(lat, lon)) {
-        addPoint({ id: String(id), lon: lat, lat: lon });
-      }
+}
+
+function bestNumberedPointGroup(values, coordinateSystem = '') {
+  let best = [];
+  let bestScore = -1;
+  for (let offset = 0; offset < 3; offset += 1) {
+    const group = [];
+    for (let i = offset; i + 2 < values.length; i += 3) {
+      const point = pointFromNumberTriple(values[i], values[i + 1], values[i + 2], coordinateSystem);
+      if (point) group.push(point);
     }
+    const smallIds = group.filter((point) => Number(point.id) <= 200).length;
+    const converted = group.filter((point) => point.converted).length;
+    const score = group.length * 10 + smallIds * 3 + converted * 2;
+    if (score > bestScore) {
+      best = group;
+      bestScore = score;
+    }
+  }
+  return best.sort((left, right) => Number(left.id) - Number(right.id));
+}
+
+function addUniquePoint(target, point) {
+  const duplicate = target.some((item) => (
+    item.id === point.id
+    || (Math.abs(item.lon - point.lon) < 1e-8 && Math.abs(item.lat - point.lat) < 1e-8)
+  ));
+  if (!duplicate) target.push(point);
+}
+
+function parseNumberedCoordinateRows(text, coordinateSystem = '') {
+  const points = [];
+  let inCoordinateBlock = false;
+  String(text).split(/\n+/).forEach((line) => {
+    const isHeaderLine = /坐标表|拐点号|序号\s*[| ]+X|经度|纬度|东经|北纬|X\s*[（(]?m[）)]?\s*[| ]+Y/i.test(line);
+    if (isHeaderLine) {
+      inCoordinateBlock = true;
+    }
+    const values = numericValues(line);
+    if (values.length < 3) return;
+    const linePoints = bestNumberedPointGroup(values, coordinateSystem || text);
+    if (!linePoints.length) return;
+    const hasConvertedCoordinate = linePoints.some((point) => point.converted);
+    const hasExplicitCoordinateSeparators = /[|,]/.test(line) || /，\s*-?\d/.test(line) || /经度|纬度|东经|北纬/.test(line);
+    if (!hasConvertedCoordinate && !inCoordinateBlock && !hasExplicitCoordinateSeparators) return;
+    linePoints.forEach((point) => addUniquePoint(points, point));
+  });
+  return points.sort((left, right) => Number(left.id) - Number(right.id));
+}
+
+function decimalFromDms(degrees, minutes = 0, seconds = 0) {
+  const sign = degrees < 0 ? -1 : 1;
+  return sign * (Math.abs(degrees) + minutes / 60 + seconds / 3600);
+}
+
+function parseDmsValues(text) {
+  const dmsPattern = /(-?\d{1,3})\s*(?:°|度)\s*(\d{1,2})?\s*(?:′|'|’|分)?\s*(\d{1,2}(?:\.\d+)?)?\s*(?:″|"|”|秒)?/g;
+  return Array.from(String(text).matchAll(dmsPattern), (match) => decimalFromDms(
+    Number(match[1]),
+    Number(match[2] || 0),
+    Number(match[3] || 0),
+  )).filter((value) => Number.isFinite(value));
+}
+
+function parseCoordinateText(text, coordinateSystem = '') {
+  if (!text) return [];
+  const rawText = String(text);
+  const numberedRowPoints = parseNumberedCoordinateRows(rawText, coordinateSystem);
+  if (numberedRowPoints.length >= 2) return numberedRowPoints;
+
+  const dmsValues = /东经|北纬|经度|纬度|经纬度/i.test(rawText) ? parseDmsValues(rawText) : [];
+  if (dmsValues.length >= 2) {
+    const dmsPoints = [];
+    const addDmsPoint = (point) => {
+      addUniquePoint(dmsPoints, point);
+    };
+    for (let i = 0; i + 1 < dmsValues.length; i += 2) {
+      const first = dmsValues[i];
+      const second = dmsValues[i + 1];
+      if (isLikelyParsedLonLat(first, second)) addDmsPoint({ id: String(dmsPoints.length + 1), lon: first, lat: second });
+      else if (isLikelyParsedLonLat(second, first)) addDmsPoint({ id: String(dmsPoints.length + 1), lon: second, lat: first });
+    }
+    if (dmsPoints.length >= 1) return dmsPoints;
+  }
+  const values = numericValues(text);
+  const points = [];
+  if (values.length >= 6) {
+    bestNumberedPointGroup(values, coordinateSystem || rawText).forEach((point) => addUniquePoint(points, point));
     if (points.length >= 2) return points;
   }
   for (let i = 0; i + 1 < values.length; i += 2) {
     const first = values[i];
     const second = values[i + 1];
-    if (isLikelyLonLat(first, second)) addPoint({ id: String(points.length + 1), lon: first, lat: second });
-    else if (isLikelyLonLat(second, first)) addPoint({ id: String(points.length + 1), lon: second, lat: first });
+    if (isLikelyParsedLonLat(first, second)) addUniquePoint(points, { id: String(points.length + 1), lon: first, lat: second });
+    else if (isLikelyParsedLonLat(second, first)) addUniquePoint(points, { id: String(points.length + 1), lon: second, lat: first });
   }
   return points;
 }
 
-function mapFeatures() {
-  return state.notices.map((notice) => {
+function mapCoordinateSources() {
+  const noticeSources = state.notices.map((notice) => {
     const coordMatch = (notice.raw_text || '').match(/(?:区域坐标|拐点坐标|坐标)[\s\S]{0,1200}/);
-    const points = parseCoordinateText(notice.coordinates || coordMatch?.[0] || '');
-    return { notice, points };
-  }).filter((feature) => feature.points.length >= 1);
+    return {
+      id: notice.id,
+      sourceType: '公告',
+      name: notice.mine_name || notice.mining_right_name || notice.title || '公告坐标',
+      location: notice.location,
+      area: notice.area,
+      coordinateSystem: '',
+      text: notice.coordinates || coordMatch?.[0] || '',
+    };
+  });
+  const fieldSources = state.fields
+    .filter((field) => field.field_key === 'coordinates' || /拐点坐标|矿区范围|范围坐标/.test(field.field_label || ''))
+    .map((field) => ({
+      id: field.id,
+      sourceType: '资料',
+      name: state.current?.mine_name || state.current?.name || field.field_label || '资料坐标',
+      location: state.current?.location,
+      area: state.current?.area,
+      coordinateSystem: state.fields.find((item) => item.field_key === 'coordinate_system')?.final_value || '',
+      text: field.final_value || field.user_value || field.ai_value || '',
+    }));
+  const documentSources = state.documentCoordinates.slice(0, 1).map((item) => ({
+    id: item.id,
+    sourceType: '资料',
+    name: item.title || item.file_name || '资料坐标',
+    location: state.current?.location,
+    area: state.current?.area,
+    coordinateSystem: item.coordinate_system || '',
+    text: item.raw_coordinates || '',
+  }));
+  const seen = new Set();
+  return [...noticeSources, ...fieldSources, ...documentSources].filter((source) => {
+    const text = String(source.text || '').trim();
+    const key = text.replace(/\s+/g, '').slice(0, 300);
+    if (!text || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+function mapFeatures() {
+  return mapCoordinateSources().map((source) => ({
+    ...source,
+    points: parseCoordinateText(source.text, source.coordinateSystem),
+  })).filter((feature) => feature.points.length >= 1);
 }
 
 function lonLatToWorld(lon, lat, zoom) {
-  const size = 256 * (2 ** zoom);
+  const size = MAP_TILE_SIZE * (2 ** zoom);
   const safeLat = clamp(lat, -85, 85);
   const sin = Math.sin((safeLat * Math.PI) / 180);
   return {
     x: ((lon + 180) / 360) * size,
     y: (0.5 - Math.log((1 + sin) / (1 - sin)) / (4 * Math.PI)) * size,
   };
+}
+
+function normalizeLon(lon) {
+  return ((((lon + 180) % 360) + 360) % 360) - 180;
+}
+
+function worldToLonLat(x, y, zoom) {
+  const size = MAP_TILE_SIZE * (2 ** zoom);
+  const lon = normalizeLon((x / size) * 360 - 180);
+  const n = Math.PI - (2 * Math.PI * y) / size;
+  const lat = (180 / Math.PI) * Math.atan(Math.sinh(n));
+  return { lon, lat: clamp(lat, -85, 85) };
 }
 
 function boundsForFeatures(features) {
@@ -641,8 +892,8 @@ function mapViewForFeatures(features, width, height) {
   }
   const paddedWidth = Math.max(260, width - 120);
   const paddedHeight = Math.max(220, height - 120);
-  let zoom = 4;
-  for (let candidate = 16; candidate >= 4; candidate -= 1) {
+  let zoom = MAP_MIN_ZOOM;
+  for (let candidate = 16; candidate >= MAP_MIN_ZOOM; candidate -= 1) {
     const northWest = lonLatToWorld(bounds.minLon, bounds.maxLat, candidate);
     const southEast = lonLatToWorld(bounds.maxLon, bounds.minLat, candidate);
     if (Math.abs(southEast.x - northWest.x) <= paddedWidth && Math.abs(southEast.y - northWest.y) <= paddedHeight) {
@@ -665,7 +916,8 @@ function pointToScreen(point, view) {
 function renderMapTiles(view) {
   const layer = $('#mapTiles');
   layer.innerHTML = '';
-  const tileSize = 256;
+  const provider = MAP_TILE_PROVIDERS[state.mapLayer] || MAP_TILE_PROVIDERS.street;
+  const tileSize = MAP_TILE_SIZE;
   const tilesPerAxis = 2 ** view.zoom;
   const center = lonLatToWorld(view.center.lon, view.center.lat, view.zoom);
   const topLeft = { x: center.x - view.width / 2, y: center.y - view.height / 2 };
@@ -680,7 +932,7 @@ function renderMapTiles(view) {
       const img = document.createElement('img');
       img.alt = '';
       img.loading = 'lazy';
-      img.src = `https://tile.openstreetmap.org/${view.zoom}/${wrappedX}/${y}.png`;
+      img.src = provider.url(view.zoom, wrappedX, y);
       img.style.left = `${Math.round(x * tileSize - topLeft.x)}px`;
       img.style.top = `${Math.round(y * tileSize - topLeft.y)}px`;
       layer.appendChild(img);
@@ -722,7 +974,7 @@ function renderMapOverlay(features, view) {
     name.setAttribute('x', center.x);
     name.setAttribute('y', center.y);
     name.setAttribute('class', 'mine-name-label');
-    name.textContent = feature.notice.mine_name || feature.notice.mining_right_name || '矿区范围';
+    name.textContent = feature.name || '矿区范围';
     svg.appendChild(name);
   });
 }
@@ -731,28 +983,104 @@ function renderMapInfo(features, view) {
   const primary = features[0];
   const bounds = view.bounds;
   const totalPoints = features.reduce((sum, feature) => sum + feature.points.length, 0);
+  const provider = MAP_TILE_PROVIDERS[state.mapLayer] || MAP_TILE_PROVIDERS.street;
+  const sourceTypes = [...new Set(features.map((feature) => feature.sourceType).filter(Boolean))];
   $('#mapSummary').textContent = [
-    primary.notice.location ? `位置：${primary.notice.location}` : '',
-    primary.notice.area ? `面积：${primary.notice.area}` : '',
+    `来源：${sourceTypes.join('、')}`,
+    primary.coordinateSystem ? `坐标系：${primary.coordinateSystem}` : '',
+    primary.location ? `位置：${primary.location}` : '',
+    primary.area ? `面积：${primary.area}` : '',
     `中心：${view.center.lon.toFixed(6)}, ${view.center.lat.toFixed(6)}`,
     `范围：${bounds.minLon.toFixed(6)}-${bounds.maxLon.toFixed(6)} / ${bounds.minLat.toFixed(6)}-${bounds.maxLat.toFixed(6)}`,
     `坐标点：${totalPoints} 个`,
   ].filter(Boolean).join('；');
-  $('#mapPoints').innerHTML = primary.points.map((point) => `
-    <div><span>${escapeHtml(point.id)}</span><strong>${point.lon.toFixed(7)}, ${point.lat.toFixed(7)}</strong></div>
-  `).join('');
+  $('#mapPoints').innerHTML = `
+    <div><span>来源</span><strong>${escapeHtml(`${primary.sourceType} · ${primary.name || '矿区范围'}`)}</strong></div>
+  ${primary.points.map((point) => `
+    <div><span>${escapeHtml(point.id)}</span><strong>${point.lon.toFixed(7)}, ${point.lat.toFixed(7)}${point.converted ? '（已转换）' : ''}</strong></div>
+  `).join('')}`;
+  $('#mapAttribution').textContent = provider.attribution;
+}
+
+function renderMapControls() {
+  $$('.map-layer-btn').forEach((button) => {
+    button.classList.toggle('active', button.dataset.mapLayer === state.mapLayer);
+  });
+}
+
+function renderMapPanelState() {
+  const panel = $('#mapPanel');
+  const button = $('#mapPanelToggleBtn');
+  if (!panel || !button) return;
+  panel.classList.toggle('collapsed', state.mapPanelCollapsed);
+  button.textContent = state.mapPanelCollapsed ? '展开' : '收起';
+  button.setAttribute('aria-expanded', String(!state.mapPanelCollapsed));
+}
+
+function toggleMapPanel() {
+  state.mapPanelCollapsed = !state.mapPanelCollapsed;
+  renderMapPanelState();
+}
+
+function ensureMapView() {
+  if (state.mapView) return true;
+  renderMapSummary();
+  return Boolean(state.mapView);
+}
+
+function setMapLayer(layer) {
+  if (!MAP_TILE_PROVIDERS[layer]) return;
+  state.mapLayer = layer;
+  renderMapControls();
+  if (ensureMapView()) renderMapSummary();
+}
+
+function zoomMap(delta, anchor = null) {
+  if (!ensureMapView()) return;
+  const view = state.mapView;
+  const nextZoom = clamp(view.zoom + delta, MAP_MIN_ZOOM, MAP_MAX_ZOOM);
+  if (nextZoom === view.zoom) return;
+
+  let center = view.center;
+  if (anchor) {
+    const currentCenter = lonLatToWorld(view.center.lon, view.center.lat, view.zoom);
+    const offset = { x: anchor.x - view.width / 2, y: anchor.y - view.height / 2 };
+    const anchorLonLat = worldToLonLat(currentCenter.x + offset.x, currentCenter.y + offset.y, view.zoom);
+    const nextAnchorWorld = lonLatToWorld(anchorLonLat.lon, anchorLonLat.lat, nextZoom);
+    center = worldToLonLat(nextAnchorWorld.x - offset.x, nextAnchorWorld.y - offset.y, nextZoom);
+  }
+
+  state.mapView = { ...view, center, zoom: nextZoom };
+  renderMapSummary();
+}
+
+function panMapBy(dx, dy) {
+  if (!state.mapView) return;
+  const view = state.mapView;
+  const center = lonLatToWorld(view.center.lon, view.center.lat, view.zoom);
+  state.mapView = {
+    ...view,
+    center: worldToLonLat(center.x - dx, center.y - dy, view.zoom),
+  };
+  renderMapSummary();
 }
 
 function renderMapSummary() {
   const shell = $('.map-shell');
   const features = mapFeatures();
+  const coordinateSources = mapCoordinateSources();
   const tiles = $('#mapTiles');
   const overlay = $('#mapOverlay');
   if (!features.length || !shell) {
-    $('#mapSummary').textContent = '暂无坐标数据';
+    $('#mapSummary').textContent = coordinateSources.length
+      ? `已找到 ${coordinateSources.length} 处坐标文本，但暂未识别为可直接绘制的经纬度；请确认坐标系统，或转换为 WGS84/CGCS2000 经纬度。`
+      : '暂无坐标数据';
     $('#mapPoints').innerHTML = '';
+    $('#mapAttribution').textContent = (MAP_TILE_PROVIDERS[state.mapLayer] || MAP_TILE_PROVIDERS.street).attribution;
     if (tiles) tiles.innerHTML = '';
     if (overlay) overlay.textContent = '';
+    renderMapControls();
+    renderMapPanelState();
     return;
   }
   const width = Math.max(320, shell.clientWidth);
@@ -762,6 +1090,8 @@ function renderMapSummary() {
   renderMapTiles(state.mapView);
   renderMapOverlay(features, state.mapView);
   renderMapInfo(features, state.mapView);
+  renderMapControls();
+  renderMapPanelState();
 }
 
 function fitMapToData() {
@@ -805,6 +1135,51 @@ function switchTab(tab) {
   }
 }
 
+function mapEventPoint(event) {
+  const rect = $('.map-shell').getBoundingClientRect();
+  return { x: event.clientX - rect.left, y: event.clientY - rect.top };
+}
+
+function mapEventHitsControl(event) {
+  return Boolean(event.target.closest('.map-panel, .map-controls'));
+}
+
+function startMapDrag(event) {
+  if (event.button !== 0 || mapEventHitsControl(event) || !ensureMapView()) return;
+  state.mapDrag = {
+    pointerId: event.pointerId,
+    lastX: event.clientX,
+    lastY: event.clientY,
+  };
+  const shell = $('.map-shell');
+  shell.setPointerCapture(event.pointerId);
+  shell.classList.add('is-dragging');
+}
+
+function moveMapDrag(event) {
+  if (!state.mapDrag || state.mapDrag.pointerId !== event.pointerId) return;
+  const dx = event.clientX - state.mapDrag.lastX;
+  const dy = event.clientY - state.mapDrag.lastY;
+  state.mapDrag.lastX = event.clientX;
+  state.mapDrag.lastY = event.clientY;
+  panMapBy(dx, dy);
+}
+
+function stopMapDrag(event) {
+  if (!state.mapDrag || state.mapDrag.pointerId !== event.pointerId) return;
+  state.mapDrag = null;
+  $('.map-shell').classList.remove('is-dragging');
+}
+
+function handleMapWheel(event) {
+  if (mapEventHitsControl(event)) return;
+  event.preventDefault();
+  const now = Date.now();
+  if (now - state.mapLastWheelAt < 120) return;
+  state.mapLastWheelAt = now;
+  zoomMap(event.deltaY < 0 ? 1 : -1, mapEventPoint(event));
+}
+
 function bindEvents() {
   $('#newProjectBtn').addEventListener('click', () => {
     $('#projectDialogForm').reset();
@@ -832,6 +1207,17 @@ function bindEvents() {
   $('#noticeForm').addEventListener('submit', (event) => runAction(() => fetchNotice(event)));
   $('#generateReportBtn').addEventListener('click', () => runAction(generateReport));
   $('#fitMapBtn').addEventListener('click', fitMapToData);
+  $('#mapPanelToggleBtn').addEventListener('click', toggleMapPanel);
+  $('#mapZoomInBtn').addEventListener('click', () => zoomMap(1));
+  $('#mapZoomOutBtn').addEventListener('click', () => zoomMap(-1));
+  $('.map-shell').addEventListener('pointerdown', startMapDrag);
+  $('.map-shell').addEventListener('pointermove', moveMapDrag);
+  $('.map-shell').addEventListener('pointerup', stopMapDrag);
+  $('.map-shell').addEventListener('pointercancel', stopMapDrag);
+  $('.map-shell').addEventListener('wheel', handleMapWheel, { passive: false });
+  $$('.map-layer-btn').forEach((button) => {
+    button.addEventListener('click', () => setMapLayer(button.dataset.mapLayer));
+  });
   window.addEventListener('resize', () => {
     if (state.activeTab === 'map') window.requestAnimationFrame(renderMapSummary);
   });

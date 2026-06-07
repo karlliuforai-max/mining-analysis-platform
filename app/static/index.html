@@ -150,11 +150,26 @@
           <div class="map-shell">
             <div id="mapTiles" class="map-tiles"></div>
             <svg id="mapOverlay" class="map-overlay" aria-label="矿区范围图"></svg>
-            <div class="map-panel">
-              <strong>坐标与矿区范围</strong>
-              <p id="mapSummary">暂无坐标数据</p>
-              <div id="mapPoints" class="map-points"></div>
-              <p class="map-attribution">底图 © OpenStreetMap contributors</p>
+            <div class="map-controls" aria-label="地图控制">
+              <div class="map-zoom-controls">
+                <button id="mapZoomInBtn" class="map-icon-btn" type="button" title="放大" aria-label="放大">+</button>
+                <button id="mapZoomOutBtn" class="map-icon-btn" type="button" title="缩小" aria-label="缩小">-</button>
+              </div>
+              <div class="map-layer-switch" role="group" aria-label="底图图层">
+                <button class="map-layer-btn active" type="button" data-map-layer="street">标准</button>
+                <button class="map-layer-btn" type="button" data-map-layer="satellite">卫星</button>
+              </div>
+            </div>
+            <div id="mapPanel" class="map-panel collapsed">
+              <div class="map-panel-head">
+                <strong>坐标与矿区范围</strong>
+                <button id="mapPanelToggleBtn" class="map-panel-toggle" type="button" aria-expanded="false">展开</button>
+              </div>
+              <div class="map-panel-body">
+                <p id="mapSummary">暂无坐标数据</p>
+                <div id="mapPoints" class="map-points"></div>
+                <p id="mapAttribution" class="map-attribution">底图 © OpenStreetMap contributors</p>
+              </div>
             </div>
           </div>
         </div>
