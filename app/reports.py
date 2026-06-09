@@ -55,7 +55,9 @@ def generate_summary_report(project_id: str) -> dict[str, str]:
   <table>
     <tr><th>矿山/矿权</th><td>{esc(project['mine_name'])}</td><th>矿种</th><td>{esc(project['mineral_type'])}</td></tr>
     <tr><th>矿权类型</th><td>{esc(project['right_type'])}</td><th>位置</th><td>{esc(project['location'])}</td></tr>
-    <tr><th>面积</th><td>{esc(project['area'])}</td><th>风险等级</th><td>{esc(project['risk_level'])}</td></tr>
+    <tr><th>面积</th><td>{esc(project['area'])}</td><th>矿权有效期</th><td>{esc(project['valid_until'] if 'valid_until' in project.keys() else '')}</td></tr>
+    <tr><th>采高范围</th><td>{esc(project['mining_elevation'] if 'mining_elevation' in project.keys() else '')}</td><th>勘查程度</th><td>{esc(project['exploration_level'])}</td></tr>
+    <tr><th>风险等级</th><td colspan="3">{esc(project['risk_level'])}</td></tr>
     <tr><th>资源量摘要</th><td colspan="3">{esc(project['resource_summary'])}</td></tr>
   </table>
 
@@ -70,8 +72,8 @@ def generate_summary_report(project_id: str) -> dict[str, str]:
   </table>
 
   <h2>资源量</h2>
-  <table><tr><th>矿种</th><th>类别</th><th>编码</th><th>矿石量</th><th>金属/矿物量</th><th>品位</th><th>口径</th></tr>
-    {''.join(f"<tr><td>{esc(row['mineral_name'])}</td><td>{esc(row['resource_category'])}</td><td>{esc(row['resource_code'])}</td><td>{esc(row['ore_amount'])}</td><td>{esc(row['metal_amount'] or row['mineral_amount'])}</td><td>{esc(row['grade'])}</td><td>{esc(row['data_scope'])}</td></tr>" for row in resources)}
+  <table><tr><th>矿种</th><th>范围/来源口径</th><th>类别</th><th>编码</th><th>矿石量</th><th>金属/矿物量</th><th>品位</th><th>口径</th></tr>
+    {''.join(f"<tr><td>{esc(row['mineral_name'])}</td><td>{esc(row['resource_scope'] if 'resource_scope' in row.keys() else '')}</td><td>{esc(row['resource_category'])}</td><td>{esc(row['resource_code'])}</td><td>{esc(row['ore_amount'])}</td><td>{esc(row['metal_amount'] or row['mineral_amount'])}</td><td>{esc(row['grade'])}</td><td>{esc(row['data_scope'])}</td></tr>" for row in resources)}
   </table>
 
   <h2>风险预警</h2>

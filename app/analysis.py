@@ -51,18 +51,25 @@ FIELD_DEFS = [
     ("report", "report_date", "编制日期", [r"((?:二[〇零]二[一二三四五六七八九十]|20\d{2})\s*年\s*[一二三四五六七八九十\d]{1,2}\s*月)"]),
     ("right", "mine_name", "矿权名称", [r"矿山名称\s*[：:]\s*([^\n\r。；;]{2,80})", r"矿权名称\s*[：:]\s*([^\n\r。；;]{2,80})", r"([\u4e00-\u9fa5A-Za-z0-9（）()·\-]{2,60}矿)"]),
     ("right", "location", "矿权位置", [r"矿山位于\s*([^\n\r。；;]{2,140})", r"地理位置\s*[：:]\s*([^\n\r。；;]{2,100})"]),
+    ("right", "exploration_level", "勘查程度", [r"(?:勘查程度|勘查阶段|工作程度|地质工作程度)\s*[：: ]*\s*(预查|普查|详查|勘探)", r"(预查|普查|详查|勘探)(?:阶段|工作区|工作程度)?"]),
     ("right", "right_type", "矿权类型", [r"(探矿权|采矿权)"]),
     ("right", "right_no", "矿权编号", [r"(?:采矿许可证|许可证|矿权编号|证号)\s*[，,:： ]+\s*([A-Z0-9]{8,})"]),
-    ("right", "valid_until", "矿权截止日期", [r"有效期至\s*([0-9]{4}\s*年\s*[0-9]{1,2}\s*月\s*[0-9]{1,2}\s*日)"]),
+    ("right", "valid_until", "矿权有效期", [r"有效期限?\s*[：: ]*\s*([^。；;\n\r]{6,80})", r"有效期至\s*([0-9]{4}\s*年\s*[0-9]{1,2}\s*月\s*[0-9]{1,2}\s*日)"]),
     ("right", "area", "矿区面积", [r"矿区面积\s*[：: ]+\s*([0-9.]+\s*(?:km2|平方千米|平方公里))", r"面积\s*[：:]\s*([0-9.]+\s*(?:km2|平方千米|平方公里))"]),
+    ("right", "mining_elevation", "采高范围", [r"(?:开采标高|采高范围|开采深度|标高范围)\s*[：: ]*\s*([^。；;\n\r]{2,100})"]),
     ("right", "coordinates", "矿区拐点坐标", [r"((?:拐点|矿区范围|范围坐标|坐标表)[^。；;]{20,1200})"]),
     ("right", "coordinate_system", "坐标系统", [r"((?:2000国家大地坐标系|西安80坐标系|北京54坐标系|CGCS\s*2000|WGS\s*84|经纬度坐标)[^。；;]{0,80})"]),
     ("resource", "mineral_type", "矿种", [r"开采主矿种\s*([^\n\r。；;]{1,40})", r"开采矿种\s*[：:]\s*([^\n\r。；;]{1,40})", r"矿种\s*[：:]\s*([^\n\r。；;]{1,40})"]),
-    ("resource", "resource_summary", "资源量情况", [r"((?:保有|查明|探明|控制|推断|合计)[^。；;]{10,260}(?:万吨|千吨|万m3|万立方米))"]),
+    ("resource", "resource_summary", "保有资源量摘要", [r"((?:保有|查明|探明|控制|推断|合计)[^。；;]{10,260}(?:万吨|千吨|万m3|万立方米))"]),
+    ("ore_quality", "average_grade", "平均品位", [r"(?:平均品位|品位)\s*[：: ]*\s*([^。；;\n\r]{2,80})"]),
     ("development", "mining_method", "开采方式", [r"开采方式\s*[：: ]+\s*(露天\+地下|露天开采|地下开采|露天|地下)", r"(露天开采|地下开采)"]),
     ("development", "production_scale", "生产规模", [r"生产规模\s*[：: ]+\s*([0-9.]+\s*万?[吨立方米m3]+/?年)", r"拟建设生产规模[^0-9]{0,20}([0-9.]+\s*万?[吨立方米m3]+/?年)"]),
     ("development", "service_life", "服务年限", [r"服务年限\s*[：: ]*\s*([0-9.]+\s*年)"]),
     ("development", "recoverable_reserve", "可采储量", [r"可采储量\s*[：: ]*\s*([0-9.]+\s*(?:万吨|千吨|万m3|万立方米))"]),
+    ("processing", "processing_method", "选矿工艺", [r"(?:选矿工艺|选矿方法|加工技术性能)\s*[：: ]*\s*([^。；;\n\r]{4,160})"]),
+    ("hydrogeo", "hydrogeology", "水文地质条件", [r"水文地质条件\s*[：: ]*\s*([^。；;\n\r]{4,180})"]),
+    ("hydrogeo", "engineering_geology", "工程地质条件", [r"工程地质条件\s*[：: ]*\s*([^。；;\n\r]{4,180})"]),
+    ("hydrogeo", "environmental_geology", "环境地质条件", [r"环境地质条件\s*[：: ]*\s*([^。；;\n\r]{4,180})"]),
 ]
 
 
@@ -247,7 +254,9 @@ def extract_resources(text: str) -> list[dict[str, Any]]:
         ("controlled", "控制资源量", r"控制资源量\s*([0-9.]+)\s*(万吨|千吨|万m3|万立方米)?"),
         ("inferred", "推断资源量", r"推断资源量\s*([0-9.]+)\s*(万吨|千吨|万m3|万立方米)?"),
         ("total", "合计资源量", r"合计(?:资源量)?\s*([0-9.]+)\s*(万吨|千吨|万m3|万立方米)?"),
+        ("measured", "331", r"331[）)]?\s*([0-9.]+)\s*(万吨|千吨|万m3|万立方米)?"),
         ("controlled", "332", r"332[）)]?\s*([0-9.]+)\s*(万吨|千吨|万m3|万立方米)?"),
+        ("controlled", "122b", r"122b[）)]?\s*([0-9.]+)\s*(万吨|千吨|万m3|万立方米)?"),
         ("inferred", "333", r"333[）)]?\s*([0-9.]+)\s*(万吨|千吨|万m3|万立方米)?"),
     ]
     seen: set[tuple[str, str, str]] = set()
@@ -317,9 +326,11 @@ def ai_context(text: str, max_chars: int = 90000) -> str:
         return compact
     keywords = [
         "报告名称", "编制单位", "矿权", "采矿许可证", "探矿权", "矿种", "资源量",
+        "勘查程度", "勘查阶段", "预查", "普查", "详查", "勘探", "有效期", "有效期限",
         "拐点", "坐标", "矿区范围", "范围坐标", "2000国家大地坐标系", "CGCS2000",
         "探明资源量", "控制资源量", "推断资源量", "保有资源量", "矿体", "品位",
-        "开采方式", "生产规模", "服务年限", "水文地质", "工程地质", "环境地质",
+        "开采方式", "开采标高", "采高范围", "生产规模", "服务年限", "水文地质", "工程地质", "环境地质",
+        "选矿", "加工技术性能",
         "风险", "结论", "建议",
     ]
     parts = [compact[:18000]]
@@ -344,18 +355,25 @@ EXPECTED_FIELDS = [
     ("report", "report_date", "编制日期"),
     ("right", "mine_name", "矿权名称"),
     ("right", "location", "矿权位置"),
+    ("right", "exploration_level", "勘查程度"),
     ("right", "right_type", "矿权类型"),
     ("right", "right_no", "矿权编号"),
-    ("right", "valid_until", "矿权截止日期"),
+    ("right", "valid_until", "矿权有效期"),
     ("right", "area", "矿区面积"),
+    ("right", "mining_elevation", "采高范围"),
     ("right", "coordinates", "矿区拐点坐标"),
     ("right", "coordinate_system", "坐标系统"),
     ("resource", "mineral_type", "矿种"),
-    ("resource", "resource_summary", "资源量情况"),
+    ("resource", "resource_summary", "保有资源量摘要"),
+    ("ore_quality", "average_grade", "平均品位"),
     ("development", "mining_method", "开采方式"),
     ("development", "production_scale", "生产规模"),
     ("development", "service_life", "服务年限"),
     ("development", "recoverable_reserve", "可采储量"),
+    ("processing", "processing_method", "选矿工艺"),
+    ("hydrogeo", "hydrogeology", "水文地质条件"),
+    ("hydrogeo", "engineering_geology", "工程地质条件"),
+    ("hydrogeo", "environmental_geology", "环境地质条件"),
 ]
 
 
@@ -385,14 +403,15 @@ def geology_prompt(text: str) -> tuple[str, str]:
   "resources": [
     {{
       "mineral_name": "完整矿种名，例如 长石、金矿、铜矿；没有则 null",
-      "resource_category": "inferred|controlled|measured|total",
-      "resource_code": "333/332/331/122b/探明资源量等；没有则 null",
-      "ore_amount": "矿石量，带单位；没有则 null",
+      "resource_category": "measured|controlled|inferred|total，对应最新 GB/T 17766-2020 的探明/控制/推断/合计",
+      "resource_code": "原文编码，例如 331/332/333/111/121/122b/探明资源量等；没有则 null",
+      "ore_amount": "最新保有资源量或矿石量，带单位；没有则 null",
       "metal_amount": "金属量，带单位；没有则 null",
       "mineral_amount": "矿物量，带单位；没有则 null",
       "grade": "品位，带单位；没有则 null",
-      "unit": "主要单位；没有则 null",
-      "data_scope": "保有/累计查明/动用/设计利用/可采/其他；没有则 null",
+      "unit": "资源量主单位；没有则 null",
+      "resource_scope": "资源量统计范围，例如 采矿权范围内/矿区范围内/全矿区范围内/估算范围；没有则 null",
+      "data_scope": "必须优先填 保有；仅在原文没有保有口径时填 累计查明/动用/设计利用/可采/其他",
       "source_quote": "支持该资源量的原文短句"
     }}
   ],
@@ -433,11 +452,15 @@ def geology_prompt(text: str) -> tuple[str, str]:
 {fields}
 
 资源量分类规则：
-- 333 计入 inferred
-- 332 计入 controlled
-- 331、111、122b 等计入 measured
-- 总计资源量计入 total
-- 所有资源量优先抽取保有资源量，并保留单位和口径
+- 只抽取最新一次报告或最新矿权口径下的“保有资源量”；历史消耗、累计查明、设计利用、可采储量只在没有保有口径时补充。
+- 资源量必须按探明、控制、推断、合计拆分为多条 resources；每一级资源量都要尽量提取资源量/矿石量、品位、金属量或矿物量。
+- 每条 resources 必须填写 resource_scope，用来区分“采矿权范围内”“矿区范围内”“全矿区范围内”“资源量估算范围”等不同统计范围；如果同时出现全矿区和采矿权范围，总览优先采用采矿权范围内的最新保有资源量。
+- 出现旧 GB/T 17766-1999 编码时，按地质可靠程度对照到 GB/T 17766-2020：331/111/111b/121/121b 计入 measured（探明资源量），332/122/122b 计入 controlled（控制资源量），333 计入 inferred（推断资源量），合计或总计计入 total。
+- 不要把 334? 预测资源量计入保有资源量合计，除非原文明确把它纳入最新保有总量。
+
+勘查程度抽取规则：
+- 必须查找“预查、普查、详查、勘探”及“勘查程度、勘查阶段、工作程度、地质工作程度”等表述。
+- 如果报告名称或章节标题包含“详查报告、勘探报告、普查报告、预查报告”，也可作为勘查程度依据，但 source_quote 要保留原文。
 
 坐标抽取规则：
 - 如果资料中有矿区范围、拐点坐标、勘查区块坐标、开采范围坐标表，必须抽取到“矿区拐点坐标”。
@@ -469,8 +492,23 @@ def _source_refs(item: dict[str, Any]) -> list[dict[str, Any]]:
     return [{"quote": str(quote)}] if quote else []
 
 
-def _normalize_resource_category(value: Any) -> str:
+def _normalize_resource_category(value: Any, code: Any = None) -> str:
     text = str(value or "").strip().lower()
+    code_text = str(code or "").strip().lower().replace("（", "(").replace("）", ")")
+    code_token = re.sub(r"[^0-9a-z?]+", "", code_text)
+    code_mapping = {
+        "331": "measured",
+        "111": "measured",
+        "111b": "measured",
+        "121": "measured",
+        "121b": "measured",
+        "332": "controlled",
+        "122": "controlled",
+        "122b": "controlled",
+        "333": "inferred",
+    }
+    if code_token in code_mapping:
+        return code_mapping[code_token]
     mapping = {
         "推断": "inferred",
         "推断资源量": "inferred",
@@ -479,15 +517,20 @@ def _normalize_resource_category(value: Any) -> str:
         "控制": "controlled",
         "控制资源量": "controlled",
         "332": "controlled",
+        "122": "controlled",
+        "122b": "controlled",
         "controlled": "controlled",
         "探明": "measured",
         "探明资源量": "measured",
         "331": "measured",
         "111": "measured",
-        "122b": "measured",
+        "111b": "measured",
+        "121": "measured",
+        "121b": "measured",
         "measured": "measured",
         "总计": "total",
         "合计": "total",
+        "合计资源量": "total",
         "total": "total",
     }
     return mapping.get(text, text or "unknown")
@@ -566,13 +609,14 @@ def _save_geology_ai_result(project_id: str, result: dict[str, Any]) -> dict[str
             normalized_resources.append(
                 {
                     "mineral_name": item.get("mineral_name"),
-                    "resource_category": _normalize_resource_category(item.get("resource_category")),
+                    "resource_category": _normalize_resource_category(item.get("resource_category"), item.get("resource_code")),
                     "resource_code": item.get("resource_code"),
                     "ore_amount": item.get("ore_amount"),
                     "metal_amount": item.get("metal_amount"),
                     "mineral_amount": item.get("mineral_amount"),
                     "grade": item.get("grade"),
                     "unit": item.get("unit"),
+                    "resource_scope": item.get("resource_scope"),
                     "data_scope": item.get("data_scope"),
                     "source_refs": _source_refs(item),
                 }
@@ -623,6 +667,9 @@ def _save_geology_ai_result(project_id: str, result: dict[str, Any]) -> dict[str
                 right_type = COALESCE(?, right_type),
                 location = COALESCE(?, location),
                 area = COALESCE(?, area),
+                valid_until = COALESCE(?, valid_until),
+                mining_elevation = COALESCE(?, mining_elevation),
+                exploration_level = COALESCE(?, exploration_level),
                 mining_method = COALESCE(?, mining_method),
                 production_scale = COALESCE(?, production_scale),
                 resource_summary = COALESCE(?, resource_summary),
@@ -637,6 +684,9 @@ def _save_geology_ai_result(project_id: str, result: dict[str, Any]) -> dict[str
                 values.get("right_type"),
                 values.get("location"),
                 values.get("area"),
+                values.get("valid_until"),
+                values.get("mining_elevation"),
+                values.get("exploration_level"),
                 values.get("mining_method"),
                 values.get("production_scale"),
                 values.get("resource_summary"),
@@ -720,6 +770,9 @@ def _analyze_geology_rules(project_id: str) -> dict[str, Any]:
                 right_type = COALESCE(?, right_type),
                 location = COALESCE(?, location),
                 area = COALESCE(?, area),
+                valid_until = COALESCE(?, valid_until),
+                mining_elevation = COALESCE(?, mining_elevation),
+                exploration_level = COALESCE(?, exploration_level),
                 mining_method = COALESCE(?, mining_method),
                 production_scale = COALESCE(?, production_scale),
                 resource_summary = COALESCE(?, resource_summary),
@@ -734,6 +787,9 @@ def _analyze_geology_rules(project_id: str) -> dict[str, Any]:
                 values.get("right_type"),
                 values.get("location"),
                 values.get("area"),
+                values.get("valid_until"),
+                values.get("mining_elevation"),
+                values.get("exploration_level"),
                 values.get("mining_method"),
                 values.get("production_scale"),
                 values.get("resource_summary"),

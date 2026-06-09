@@ -94,6 +94,110 @@ function displayText(value, fallback = '未提取') {
   return String(value);
 }
 
+const FIELD_GROUPS = [
+  { title: '矿权相关', keys: ['mine_name', 'right_type', 'location', 'area', 'mining_elevation', 'coordinates', 'coordinate_system'] },
+  { title: '编制相关', keys: ['report_name', 'compiler', 'client', 'report_date'] },
+  { title: '矿山条件', keys: ['exploration_level', 'mining_method', 'production_scale', 'service_life', 'recoverable_reserve'] },
+  { title: '资源量相关', keys: ['mineral_type', 'resource_summary'] },
+  { title: '矿石品质', keys: ['average_grade'] },
+  { title: '选矿工艺', keys: ['processing_method'] },
+  { title: '水工环条件', keys: ['hydrogeology', 'engineering_geology', 'environmental_geology'] },
+  { title: '证照资料', keys: ['right_no', 'valid_until'] },
+];
+
+const FIELD_GROUP_BY_KEY = FIELD_GROUPS.reduce((acc, group, groupIndex) => {
+  group.keys.forEach((key, keyIndex) => {
+    if (!acc[key]) acc[key] = { title: group.title, groupIndex, keyIndex };
+  });
+  return acc;
+}, {});
+
+const RESOURCE_CATEGORY_LABELS = {
+  measured: '探明资源量',
+  controlled: '控制资源量',
+  inferred: '推断资源量',
+  total: '合计',
+  unknown: '未分类',
+};
+
+function resourceCategoryLabel(value) {
+  return RESOURCE_CATEGORY_LABELS[value] || compact(value);
+}
+
+function resourceAmount(item) {
+  return item.ore_amount || item.mineral_amount || item.metal_amount || '';
+}
+
+function resourceMetalOrMineral(item) {
+  return item.metal_amount || item.mineral_amount || '';
+}
+
+function resourceQuoteText(item) {
+  const refs = item.source_refs;
+  if (Array.isArray(refs)) return refs.map((ref) => ref.quote || ref.text || '').join(' ');
+  if (typeof refs === 'string') return refs;
+  return '';
+}
+
+function baseResourceScope(item) {
+  const explicit = String(item.resource_scope || '').trim();
+  if (explicit) return explicit;
+  const text = resourceQuoteText(item);
+  if (/采矿权范围内|采矿权内|采矿许可证范围内|矿权范围内/.test(text)) return '采矿权范围内';
+  if (/全矿区范围内|全矿区/.test(text)) return '全矿区范围内';
+  if (/矿区范围内|矿区内/.test(text)) return '矿区范围内';
+  if (/资源量估算范围|估算范围/.test(text)) return '资源量估算范围';
+  if (/保有/.test(String(item.data_scope || '') + text)) return '保有资源量';
+  return '未标明';
+}
+
+function resourceScope(item) {
+  return item.__resourceScope || baseResourceScope(item);
+}
+
+function resourceScopeRank(scope) {
+  if (/采矿权范围|采矿权内|矿权范围/.test(scope)) return 1;
+  if (/矿区范围|矿区内/.test(scope) && !/全矿区/.test(scope)) return 2;
+  if (/全矿区/.test(scope)) return 3;
+  if (/估算范围/.test(scope)) return 4;
+  return 9;
+}
+
+function resourceNumericAmount(item) {
+  const match = String(resourceAmount(item)).replace(/,/g, '').match(/-?\d+(?:\.\d+)?/);
+  return match ? Number(match[0]) : null;
+}
+
+function annotatedResources() {
+  const resources = state.resources.map((item) => ({ ...item, __resourceScope: baseResourceScope(item) }));
+  const totals = resources.filter((item) => item.resource_category === 'total' && resourceScopeRank(resourceScope(item)) < 9);
+  resources.forEach((item) => {
+    if (item.resource_category === 'total' || resourceScopeRank(resourceScope(item)) < 9) return;
+    const amount = resourceNumericAmount(item);
+    if (!Number.isFinite(amount)) return;
+    for (const total of totals) {
+      const totalAmount = resourceNumericAmount(total);
+      if (!Number.isFinite(totalAmount)) continue;
+      const scope = resourceScope(total);
+      const siblingSum = resources
+        .filter((candidate) => candidate !== item && candidate.resource_category !== 'total' && resourceScope(candidate) === scope)
+        .reduce((sum, candidate) => sum + (resourceNumericAmount(candidate) || 0), 0);
+      if (Math.abs((siblingSum + amount) - totalAmount) < 0.05) {
+        item.__resourceScope = scope;
+        break;
+      }
+    }
+  });
+  return resources;
+}
+
+function overviewResources() {
+  const resources = sortedResources();
+  if (!resources.length) return [];
+  const bestRank = Math.min(...resources.map((item) => resourceScopeRank(resourceScope(item))));
+  return resources.filter((item) => resourceScopeRank(resourceScope(item)) === bestRank);
+}
+
 function noticeField(label, value) {
   const missing = value === null || value === undefined || String(value).trim() === '';
   return `
@@ -172,10 +276,10 @@ function renderProjectList() {
     return !keyword || haystack.includes(keyword);
   });
   list.innerHTML = projects.map((project) => `
-    <button class="project-item ${state.current?.id === project.id ? 'active' : ''}" data-project-id="${project.id}">
-      <strong>${compact(project.name)}</strong>
-      <span>${compact(project.mineral_type)} · ${compact(project.risk_level, '未评估')}风险</span>
-      <span>${compact(project.location)}</span>
+    <button class="project-item ${state.current?.id === project.id ? 'active' : ''}" data-project-id="${escapeHtml(project.id)}">
+      <strong>${escapeHtml(compact(project.name))}</strong>
+      <span>${escapeHtml(compact(project.mineral_type))} · ${escapeHtml(compact(project.risk_level, '未评估'))}风险</span>
+      <span>${escapeHtml(compact(project.location))}</span>
     </button>
   `).join('') || '<p class="muted">暂无项目</p>';
 }
@@ -214,6 +318,7 @@ function renderCurrent() {
   $$('[data-project-field]').forEach((input) => {
     input.value = state.current[input.dataset.projectField] || '';
   });
+  renderOverviewResources();
   renderAnalysisBusy();
 }
 
@@ -273,14 +378,14 @@ async function loadFiles() {
 function renderFiles() {
   $('#filesTable').innerHTML = state.files.map((file) => `
     <tr>
-      <td>${file.file_name}</td>
-      <td>${compact(file.document_type)}</td>
-      <td>${formatSize(file.file_size)}</td>
-      <td>${compact(file.parse_status)}</td>
-      <td>${file.page_count || 0}</td>
+      <td>${escapeHtml(file.file_name)}</td>
+      <td>${escapeHtml(compact(file.document_type))}</td>
+      <td>${escapeHtml(formatSize(file.file_size))}</td>
+      <td>${escapeHtml(compact(file.parse_status))}</td>
+      <td>${escapeHtml(file.page_count || 0)}</td>
       <td>
-        <button class="ghost-btn compact" data-parse-file="${file.id}">解析</button>
-        <button class="danger-btn compact" data-delete-file="${file.id}">删除</button>
+        <button class="ghost-btn compact" data-parse-file="${escapeHtml(file.id)}">解析</button>
+        <button class="danger-btn compact" data-delete-file="${escapeHtml(file.id)}">删除</button>
       </td>
     </tr>
   `).join('') || '<tr><td colspan="6" class="muted">暂无文件</td></tr>';
@@ -324,15 +429,42 @@ async function loadFields() {
 }
 
 function renderFields() {
-  $('#fieldsTable').innerHTML = state.fields.map((field) => `
-    <tr>
-      <td>${field.module}</td>
-      <td>${field.field_label}</td>
-      <td><textarea rows="2" data-field-value="${field.id}">${field.final_value || ''}</textarea></td>
-      <td>${Math.round((field.confidence || 0) * 100)}%</td>
-      <td><button class="ghost-btn compact" data-save-field="${field.id}">保存</button></td>
-    </tr>
-  `).join('') || '<tr><td colspan="5" class="muted">暂无分析字段</td></tr>';
+  const container = $('#fieldsGroups');
+  if (!state.fields.length) {
+    container.innerHTML = '<p class="muted">暂无分析字段</p>';
+    return;
+  }
+  const groups = new Map();
+  state.fields.forEach((field) => {
+    const meta = FIELD_GROUP_BY_KEY[field.field_key] || { title: '其他', groupIndex: FIELD_GROUPS.length, keyIndex: 999 };
+    const items = groups.get(meta.title) || { meta, fields: [] };
+    items.fields.push({ ...field, __order: meta.keyIndex });
+    groups.set(meta.title, items);
+  });
+  container.innerHTML = Array.from(groups.values())
+    .sort((left, right) => left.meta.groupIndex - right.meta.groupIndex)
+    .map((group) => `
+      <section class="analysis-field-group">
+        <h5>${escapeHtml(group.meta.title)}</h5>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>字段</th><th>采用值</th><th>置信度</th><th>操作</th></tr></thead>
+            <tbody>
+              ${group.fields
+                .sort((left, right) => left.__order - right.__order || String(left.field_label).localeCompare(String(right.field_label), 'zh-CN'))
+                .map((field) => `
+                  <tr>
+                    <td>${escapeHtml(field.field_label)}</td>
+                    <td><textarea rows="2" data-field-value="${escapeHtml(field.id)}">${escapeHtml(field.final_value || '')}</textarea></td>
+                    <td>${escapeHtml(`${Math.round((field.confidence || 0) * 100)}%`)}</td>
+                    <td><button class="ghost-btn compact" data-save-field="${escapeHtml(field.id)}">保存</button></td>
+                  </tr>
+                `).join('')}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    `).join('');
 }
 
 async function saveField(fieldId) {
@@ -347,18 +479,49 @@ async function loadResources() {
   const data = await api(`/api/projects/${state.current.id}/resources`);
   state.resources = data.items || [];
   renderResources();
+  renderOverviewResources();
+}
+
+function sortedResources() {
+  const order = { measured: 1, controlled: 2, inferred: 3, total: 4 };
+  return annotatedResources().sort((left, right) => (
+    resourceScopeRank(resourceScope(left)) - resourceScopeRank(resourceScope(right))
+    || resourceScope(left).localeCompare(resourceScope(right), 'zh-CN')
+    || (order[left.resource_category] || 99) - (order[right.resource_category] || 99)
+    || String(left.resource_code || '').localeCompare(String(right.resource_code || ''), 'zh-CN')
+  ));
+}
+
+function renderOverviewResources() {
+  const table = $('#overviewResourcesTable');
+  if (!table) return;
+  const resources = overviewResources();
+  table.innerHTML = resources.map((item) => `
+    <tr>
+      <td>${escapeHtml(resourceScope(item))}</td>
+      <td>${escapeHtml(resourceCategoryLabel(item.resource_category))}</td>
+      <td>${escapeHtml(compact(item.resource_code))}</td>
+      <td>${escapeHtml(compact(resourceAmount(item)))}</td>
+      <td>${escapeHtml(compact(item.grade))}</td>
+      <td>${escapeHtml(compact(resourceMetalOrMineral(item)))}</td>
+      <td>${escapeHtml(compact(item.data_scope))}</td>
+    </tr>
+  `).join('') || '<tr><td colspan="7" class="muted">暂无资源量数据</td></tr>';
 }
 
 function renderResources() {
-  $('#resourcesTable').innerHTML = state.resources.map((item) => `
+  $('#resourcesTable').innerHTML = sortedResources().map((item) => `
     <tr>
-      <td>${compact(item.mineral_name)}</td>
-      <td>${compact(item.resource_category)}</td>
-      <td>${compact(item.resource_code)}</td>
-      <td>${compact(item.ore_amount)}</td>
-      <td>${compact(item.data_scope)}</td>
+      <td>${escapeHtml(compact(item.mineral_name))}</td>
+      <td>${escapeHtml(resourceScope(item))}</td>
+      <td>${escapeHtml(resourceCategoryLabel(item.resource_category))}</td>
+      <td>${escapeHtml(compact(item.resource_code))}</td>
+      <td>${escapeHtml(compact(resourceAmount(item)))}</td>
+      <td>${escapeHtml(compact(item.grade))}</td>
+      <td>${escapeHtml(compact(resourceMetalOrMineral(item)))}</td>
+      <td>${escapeHtml(compact(item.data_scope))}</td>
     </tr>
-  `).join('') || '<tr><td colspan="5" class="muted">暂无资源量数据</td></tr>';
+  `).join('') || '<tr><td colspan="8" class="muted">暂无资源量数据</td></tr>';
 }
 
 async function loadRisks() {
@@ -373,13 +536,13 @@ function renderRisks() {
     <article class="risk-item">
       <header>
         <div>
-          <strong>${risk.title}</strong>
-          <p>${compact(risk.description)}</p>
+          <strong>${escapeHtml(risk.title)}</strong>
+          <p>${escapeHtml(compact(risk.description))}</p>
         </div>
-        <span class="level ${riskClass(risk.level)}">${risk.level}</span>
+        <span class="level ${riskClass(risk.level)}">${escapeHtml(risk.level)}</span>
       </header>
-      <p>${compact(risk.suggestion)}</p>
-      <button class="ghost-btn compact" data-ignore-risk="${risk.id}">忽略</button>
+      <p>${escapeHtml(compact(risk.suggestion))}</p>
+      <button class="ghost-btn compact" data-ignore-risk="${escapeHtml(risk.id)}">忽略</button>
     </article>
   `).join('') || '<p class="muted">暂无风险</p>';
 }
@@ -1166,10 +1329,10 @@ function renderReports() {
   $('#reportsList').innerHTML = state.reports.map((report) => `
     <article class="report-item">
       <div>
-        <strong>${report.title}</strong>
-        <p>${report.generated_at}</p>
+        <strong>${escapeHtml(report.title)}</strong>
+        <p>${escapeHtml(report.generated_at)}</p>
       </div>
-      <a class="primary-btn compact" href="/api/reports/${report.id}/download">下载</a>
+      <a class="primary-btn compact" href="/api/reports/${escapeHtml(report.id)}/download">下载</a>
     </article>
   `).join('') || '<p class="muted">暂无报告</p>';
 }

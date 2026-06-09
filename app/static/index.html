@@ -65,16 +65,25 @@
           <div class="form-grid">
             <label>项目名称<input id="projectName" data-project-field="name"></label>
             <label>矿山/矿权<input id="mineName" data-project-field="mine_name"></label>
-            <label>矿种<input id="mineralType" data-project-field="mineral_type"></label>
             <label>矿权类型<input id="rightType" data-project-field="right_type"></label>
+            <label>矿种<input id="mineralType" data-project-field="mineral_type"></label>
             <label>位置<input id="location" data-project-field="location"></label>
             <label>面积<input id="area" data-project-field="area"></label>
+            <label>矿权有效期<input id="validUntil" data-project-field="valid_until"></label>
+            <label>采高范围<input id="miningElevation" data-project-field="mining_elevation"></label>
             <label>勘查程度<input id="explorationLevel" data-project-field="exploration_level"></label>
             <label>开采方式<input id="miningMethod" data-project-field="mining_method"></label>
             <label>生产规模<input id="productionScale" data-project-field="production_scale"></label>
-            <label>项目阶段<input id="developmentStage" data-project-field="development_stage"></label>
           </div>
-          <label class="wide-label">资源量摘要<textarea id="resourceSummary" data-project-field="resource_summary" rows="3"></textarea></label>
+          <section class="overview-resource-section">
+            <h4>最新保有资源量</h4>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>范围/来源口径</th><th>分类</th><th>原编码</th><th>资源量/矿石量</th><th>品位</th><th>金属量/矿物量</th><th>口径</th></tr></thead>
+                <tbody id="overviewResourcesTable"></tbody>
+              </table>
+            </div>
+          </section>
         </div>
 
         <div class="tab-content" id="tab-files">
@@ -108,12 +117,7 @@
           <div class="split-grid">
             <section>
               <h4>关键字段</h4>
-              <div class="table-wrap">
-                <table>
-                  <thead><tr><th>模块</th><th>字段</th><th>采用值</th><th>置信度</th><th>操作</th></tr></thead>
-                  <tbody id="fieldsTable"></tbody>
-                </table>
-              </div>
+              <div id="fieldsGroups" class="analysis-field-groups"></div>
             </section>
             <section>
               <h4>风险预警</h4>
@@ -124,7 +128,7 @@
             <h4>资源量</h4>
             <div class="table-wrap">
               <table>
-                <thead><tr><th>矿种</th><th>类别</th><th>编码</th><th>矿石量</th><th>口径</th></tr></thead>
+                <thead><tr><th>矿种</th><th>范围/来源口径</th><th>分类</th><th>原编码</th><th>资源量/矿石量</th><th>品位</th><th>金属量/矿物量</th><th>口径</th></tr></thead>
                 <tbody id="resourcesTable"></tbody>
               </table>
             </div>

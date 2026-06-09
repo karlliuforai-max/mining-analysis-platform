@@ -95,7 +95,7 @@ def parse_multipart(body: bytes, content_type: str) -> tuple[dict[str, str], lis
 
 
 def update_project_from_notice(conn: object, project_id: str, data: dict[str, object], stamp: str) -> None:
-    if not any(data.get(key) for key in ("mine_name", "mining_right_name", "mineral_type", "right_type", "location", "area", "mining_method", "production_scale")):
+    if not any(data.get(key) for key in ("mine_name", "mining_right_name", "mineral_type", "right_type", "location", "area", "elevation", "mining_method", "production_scale")):
         return
     conn.execute(
         """
@@ -105,6 +105,7 @@ def update_project_from_notice(conn: object, project_id: str, data: dict[str, ob
             right_type = COALESCE(?, right_type),
             location = COALESCE(?, location),
             area = COALESCE(?, area),
+            mining_elevation = COALESCE(?, mining_elevation),
             mining_method = COALESCE(?, mining_method),
             production_scale = COALESCE(?, production_scale),
             updated_at = ?
@@ -116,6 +117,7 @@ def update_project_from_notice(conn: object, project_id: str, data: dict[str, ob
             data.get("right_type"),
             data.get("location"),
             data.get("area"),
+            data.get("elevation"),
             data.get("mining_method"),
             data.get("production_scale"),
             stamp,
@@ -273,10 +275,10 @@ class AppHandler(BaseHTTPRequestHandler):
                     """
                     INSERT INTO projects (
                         id, name, mine_name, mineral_type, right_type, location, area,
-                        exploration_level, mining_method, production_scale, development_stage,
+                        valid_until, mining_elevation, exploration_level, mining_method, production_scale,
                         created_at, updated_at
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         project_id,
@@ -286,10 +288,11 @@ class AppHandler(BaseHTTPRequestHandler):
                         payload.get("right_type"),
                         payload.get("location"),
                         payload.get("area"),
+                        payload.get("valid_until"),
+                        payload.get("mining_elevation"),
                         payload.get("exploration_level"),
                         payload.get("mining_method"),
                         payload.get("production_scale"),
-                        payload.get("development_stage"),
                         stamp,
                         stamp,
                     ),
@@ -445,8 +448,8 @@ class AppHandler(BaseHTTPRequestHandler):
         payload = self.read_json()
         allowed_project = {
             "name", "mine_name", "mineral_type", "right_type", "location", "area",
-            "exploration_level", "mining_method", "production_scale", "resource_summary",
-            "development_stage", "risk_level", "status"
+            "valid_until", "mining_elevation", "exploration_level", "mining_method",
+            "production_scale", "resource_summary", "risk_level", "status"
         }
         if len(segments) == 3 and segments[:2] == ["api", "projects"]:
             updates = {key: payload.get(key) for key in allowed_project if key in payload}

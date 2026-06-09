@@ -335,6 +335,12 @@ label {
   margin-top: 14px;
 }
 
+.overview-resource-section {
+  display: grid;
+  gap: 10px;
+  margin-top: 18px;
+}
+
 .split-grid {
   display: grid;
   grid-template-columns: minmax(0, 1.3fr) minmax(280px, 0.7fr);
@@ -392,6 +398,22 @@ td select {
   border: 1px solid var(--line);
   border-radius: 6px;
   padding: 8px;
+}
+
+.analysis-field-groups {
+  display: grid;
+  gap: 14px;
+}
+
+.analysis-field-group {
+  display: grid;
+  gap: 8px;
+}
+
+.analysis-field-group h5 {
+  margin: 0;
+  color: #213040;
+  font-size: 13px;
 }
 
 .risk-list,

@@ -37,6 +37,15 @@ MAP_GEOMETRY_EXTRA_COLUMNS = {
     "coordinate_format": "TEXT",
 }
 
+PROJECT_EXTRA_COLUMNS = {
+    "valid_until": "TEXT",
+    "mining_elevation": "TEXT",
+}
+
+RESOURCE_ITEM_EXTRA_COLUMNS = {
+    "resource_scope": "TEXT",
+}
+
 
 def now() -> str:
     return datetime.now().replace(microsecond=0).isoformat()
@@ -86,6 +95,8 @@ def init_db() -> None:
                 right_type TEXT,
                 location TEXT,
                 area TEXT,
+                valid_until TEXT,
+                mining_elevation TEXT,
                 exploration_level TEXT,
                 mining_method TEXT,
                 production_scale TEXT,
@@ -153,6 +164,7 @@ def init_db() -> None:
                 mineral_amount TEXT,
                 grade TEXT,
                 unit TEXT,
+                resource_scope TEXT,
                 data_scope TEXT,
                 source_refs TEXT,
                 user_note TEXT,
@@ -286,6 +298,20 @@ def init_db() -> None:
         for name, definition in MAP_GEOMETRY_EXTRA_COLUMNS.items():
             if name not in existing_map_columns:
                 conn.execute(f"ALTER TABLE map_geometries ADD COLUMN {name} {definition}")
+        existing_project_columns = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(projects)").fetchall()
+        }
+        for name, definition in PROJECT_EXTRA_COLUMNS.items():
+            if name not in existing_project_columns:
+                conn.execute(f"ALTER TABLE projects ADD COLUMN {name} {definition}")
+        existing_resource_columns = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(resource_items)").fetchall()
+        }
+        for name, definition in RESOURCE_ITEM_EXTRA_COLUMNS.items():
+            if name not in existing_resource_columns:
+                conn.execute(f"ALTER TABLE resource_items ADD COLUMN {name} {definition}")
 
 
 def upsert_field(
@@ -340,10 +366,10 @@ def replace_project_resources(
             """
             INSERT INTO resource_items (
                 id, project_id, mineral_name, resource_category, resource_code,
-                ore_amount, metal_amount, mineral_amount, grade, unit, data_scope,
+                ore_amount, metal_amount, mineral_amount, grade, unit, resource_scope, data_scope,
                 source_refs, user_note, created_at, updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 new_id("res"),
@@ -356,6 +382,7 @@ def replace_project_resources(
                 item.get("mineral_amount"),
                 item.get("grade"),
                 item.get("unit"),
+                item.get("resource_scope"),
                 item.get("data_scope"),
                 json.dumps(item.get("source_refs") or [], ensure_ascii=False),
                 item.get("user_note"),
