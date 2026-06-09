@@ -33,6 +33,8 @@ async function selectProject(projectId) {
   state.files = [];
   state.fields = [];
   state.resources = [];
+  state.explorationWorks = [];
+  state.oreVeins = [];
   state.risks = [];
   state.notices = [];
   state.documentCoordinates = [];
@@ -40,7 +42,7 @@ async function selectProject(projectId) {
   state.reports = [];
   state.mapView = null;
   renderCurrent();
-  await Promise.all([loadFiles(), loadFields(), loadResources(), loadRisks(), loadNotices(), loadDocumentCoordinates(), loadMapGeometries(), loadReports()]);
+  await Promise.all([loadFiles(), loadFields(), loadResources(), loadExplorationWorks(), loadOreVeins(), loadRisks(), loadNotices(), loadDocumentCoordinates(), loadMapGeometries(), loadReports()]);
   if (state.activeTab === 'map') renderMapSummary();
 }
 
@@ -91,6 +93,8 @@ async function deleteCurrentProject() {
   state.files = [];
   state.fields = [];
   state.resources = [];
+  state.explorationWorks = [];
+  state.oreVeins = [];
   state.risks = [];
   state.notices = [];
   state.documentCoordinates = [];
@@ -169,17 +173,57 @@ async function loadFields() {
   const data = await api(`/api/projects/${state.current.id}/fields`);
   state.fields = data.items || [];
   renderFields();
+  renderCoordinateBlock();
   if (state.activeTab === 'map') renderMapSummary();
+}
+
+function fieldValueByKey(key) {
+  const field = state.fields.find((item) => item.field_key === key);
+  return field ? (field.final_value || '') : '';
+}
+
+// 矿区拐点坐标 + 坐标系统单独以表格呈现，并提供一键复制，方便人工核对（文档 6.2）。
+function renderCoordinateBlock() {
+  const container = $('#coordinateBlock');
+  if (!container) return;
+  const system = fieldValueByKey('coordinate_system');
+  const coordinates = fieldValueByKey('coordinates');
+  if (!String(system).trim() && !String(coordinates).trim()) {
+    container.innerHTML = '<p class="muted">暂无坐标数据</p>';
+    return;
+  }
+  container.innerHTML = `
+    <div class="coordinate-head">
+      <span>坐标系统：<strong>${escapeHtml(compact(system))}</strong></span>
+      <button class="ghost-btn compact" data-copy-coordinates="1">复制坐标</button>
+    </div>
+    <pre class="coordinate-text" id="coordinateText">${escapeHtml(coordinates || '')}</pre>
+  `;
+}
+
+async function copyCoordinates() {
+  const text = $('#coordinateText') ? $('#coordinateText').textContent : '';
+  if (!text.trim()) {
+    toast('暂无坐标可复制');
+    return;
+  }
+  try {
+    await navigator.clipboard.writeText(text);
+    toast('坐标已复制到剪贴板');
+  } catch {
+    toast('复制失败，请手动选择文本复制');
+  }
 }
 
 function renderFields() {
   const container = $('#fieldsGroups');
-  if (!state.fields.length) {
+  const visibleFields = state.fields.filter((field) => !ANALYSIS_FIELD_HIDDEN.has(field.field_key));
+  if (!visibleFields.length) {
     container.innerHTML = '<p class="muted">暂无分析字段</p>';
     return;
   }
   const groups = new Map();
-  state.fields.forEach((field) => {
+  visibleFields.forEach((field) => {
     const meta = FIELD_GROUP_BY_KEY[field.field_key] || { title: '其他', groupIndex: FIELD_GROUPS.length, keyIndex: 999 };
     const items = groups.get(meta.title) || { meta, fields: [] };
     items.fields.push({ ...field, __order: meta.keyIndex });
@@ -268,6 +312,52 @@ function renderResources() {
   `).join('') || '<tr><td colspan="8" class="muted">暂无资源量数据</td></tr>';
 }
 
+async function loadExplorationWorks() {
+  if (!state.current) return;
+  const data = await api(`/api/projects/${state.current.id}/exploration-works`);
+  state.explorationWorks = data.items || [];
+  renderExplorationWorks();
+}
+
+function renderExplorationWorks() {
+  const body = $('#explorationWorksTable');
+  if (!body) return;
+  body.innerHTML = state.explorationWorks.map((item) => `
+    <tr>
+      <td>${escapeHtml(compact(item.work_type))}</td>
+      <td>${escapeHtml(compact(item.item_name))}</td>
+      <td>${escapeHtml(compact(item.workload))}</td>
+      <td>${escapeHtml(compact(item.hole_count))}</td>
+      <td>${escapeHtml(compact(item.distribution))}</td>
+      <td>${escapeHtml(compact(item.note))}</td>
+    </tr>
+  `).join('') || '<tr><td colspan="6" class="muted">暂无探矿工作数据</td></tr>';
+}
+
+async function loadOreVeins() {
+  if (!state.current) return;
+  const data = await api(`/api/projects/${state.current.id}/ore-veins`);
+  state.oreVeins = data.items || [];
+  renderOreVeins();
+}
+
+function renderOreVeins() {
+  const body = $('#oreVeinsTable');
+  if (!body) return;
+  body.innerHTML = state.oreVeins.map((item) => `
+    <tr>
+      <td>${escapeHtml(compact(item.vein_name))}</td>
+      <td>${escapeHtml(compact(item.strike))}</td>
+      <td>${escapeHtml(compact(item.dip))}</td>
+      <td>${escapeHtml(compact(item.distribution))}</td>
+      <td>${escapeHtml(compact(item.length))}</td>
+      <td>${escapeHtml(compact(item.thickness))}</td>
+      <td>${escapeHtml(compact(item.resource_amount))}</td>
+      <td>${escapeHtml(compact(item.quality))}</td>
+    </tr>
+  `).join('') || '<tr><td colspan="8" class="muted">暂无矿脉/矿体数据</td></tr>';
+}
+
 async function loadRisks() {
   if (!state.current) return;
   const data = await api(`/api/projects/${state.current.id}/risks`);
@@ -305,7 +395,7 @@ async function runAnalysis() {
   toast('DeepSeek 分析中，请稍候...', { sticky: true });
   try {
     const result = await runJob(`/api/projects/${state.current.id}/analysis/geology`);
-    toast(`DeepSeek 分析完成：字段 ${result.fields}，资源量 ${result.resources}，风险 ${result.risks}，坐标 ${result.geometries || 0}`);
+    toast(`DeepSeek 分析完成：字段 ${result.fields}，资源量 ${result.resources}，探矿 ${result.exploration_works || 0}，矿脉 ${result.ore_veins || 0}，风险 ${result.risks}，坐标 ${result.geometries || 0}`);
     await selectProject(state.current.id);
   } finally {
     state.analysisBusy = false;

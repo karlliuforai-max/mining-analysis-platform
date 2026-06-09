@@ -48,7 +48,8 @@ RESOURCE_ITEM_EXTRA_COLUMNS = {
 
 # 当前 schema 版本。变更结构时：能用幂等的 CREATE/ALTER 表达就放进基线，
 # 需要数据迁移或有序变更则加入 MIGRATIONS 并把版本号 +1。
-SCHEMA_VERSION = 1
+# v2：新增 exploration_works（探矿工作）、ore_veins（矿脉分布）表。
+SCHEMA_VERSION = 2
 
 # 在已有数据库上幂等补列（按列是否存在判断），兼容旧版本逐表 ALTER 的历史数据。
 _ENSURE_COLUMNS: dict[str, dict[str, str]] = {
@@ -69,6 +70,8 @@ _INDEXES: tuple[str, ...] = (
     "CREATE INDEX IF NOT EXISTS idx_auction_notices_project ON auction_notices(project_id)",
     "CREATE INDEX IF NOT EXISTS idx_map_geometries_project ON map_geometries(project_id)",
     "CREATE INDEX IF NOT EXISTS idx_reports_project ON reports(project_id)",
+    "CREATE INDEX IF NOT EXISTS idx_exploration_works_project ON exploration_works(project_id)",
+    "CREATE INDEX IF NOT EXISTS idx_ore_veins_project ON ore_veins(project_id)",
 )
 
 # 未来的有序迁移：键为目标版本号，值为该版本要执行的 SQL。
@@ -344,6 +347,37 @@ def init_db() -> None:
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS exploration_works (
+                id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL,
+                work_type TEXT,
+                item_name TEXT,
+                workload TEXT,
+                hole_count TEXT,
+                distribution TEXT,
+                note TEXT,
+                source_refs TEXT,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS ore_veins (
+                id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL,
+                vein_name TEXT,
+                strike TEXT,
+                dip TEXT,
+                distribution TEXT,
+                length TEXT,
+                thickness TEXT,
+                resource_amount TEXT,
+                quality TEXT,
+                note TEXT,
+                source_refs TEXT,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+            );
             """
         )
         for table, columns in _ENSURE_COLUMNS.items():
@@ -452,6 +486,67 @@ def replace_project_resources(
                 json.dumps(item.get("source_refs") or [], ensure_ascii=False),
                 item.get("user_note"),
                 stamp,
+                stamp,
+            ),
+        )
+
+
+def replace_project_exploration_works(
+    conn: sqlite3.Connection, project_id: str, works: list[dict[str, Any]]
+) -> None:
+    conn.execute("DELETE FROM exploration_works WHERE project_id = ?", (project_id,))
+    stamp = now()
+    for item in works:
+        conn.execute(
+            """
+            INSERT INTO exploration_works (
+                id, project_id, work_type, item_name, workload, hole_count,
+                distribution, note, source_refs, created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                new_id("explore"),
+                project_id,
+                item.get("work_type"),
+                item.get("item_name"),
+                item.get("workload"),
+                item.get("hole_count"),
+                item.get("distribution"),
+                item.get("note"),
+                json.dumps(item.get("source_refs") or [], ensure_ascii=False),
+                stamp,
+            ),
+        )
+
+
+def replace_project_ore_veins(
+    conn: sqlite3.Connection, project_id: str, veins: list[dict[str, Any]]
+) -> None:
+    conn.execute("DELETE FROM ore_veins WHERE project_id = ?", (project_id,))
+    stamp = now()
+    for item in veins:
+        conn.execute(
+            """
+            INSERT INTO ore_veins (
+                id, project_id, vein_name, strike, dip, distribution, length,
+                thickness, resource_amount, quality, note, source_refs, created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                new_id("vein"),
+                project_id,
+                item.get("vein_name"),
+                item.get("strike"),
+                item.get("dip"),
+                item.get("distribution"),
+                item.get("length"),
+                item.get("thickness"),
+                item.get("resource_amount"),
+                item.get("quality"),
+                item.get("note"),
+                json.dumps(item.get("source_refs") or [], ensure_ascii=False),
                 stamp,
             ),
         )

@@ -7,12 +7,12 @@ from typing import Any
 
 try:
     from .coordinates import coordinate_sources_to_geometries, normalize_coordinate_geometries, select_preferred_geometries
-    from .db import connect, new_id, now, replace_project_map_geometries, replace_project_resources, update_project_fields, upsert_field
+    from .db import connect, new_id, now, replace_project_exploration_works, replace_project_map_geometries, replace_project_ore_veins, replace_project_resources, update_project_fields, upsert_field
     from .llm import call_deepseek_json
     from .schema import NOTICE_JSON_KEYS, NOTICE_RESULT_KEYS
 except ImportError:
     from coordinates import coordinate_sources_to_geometries, normalize_coordinate_geometries, select_preferred_geometries
-    from db import connect, new_id, now, replace_project_map_geometries, replace_project_resources, update_project_fields, upsert_field
+    from db import connect, new_id, now, replace_project_exploration_works, replace_project_map_geometries, replace_project_ore_veins, replace_project_resources, update_project_fields, upsert_field
     from llm import call_deepseek_json
     from schema import NOTICE_JSON_KEYS, NOTICE_RESULT_KEYS
 
@@ -271,6 +271,8 @@ EXPECTED_FIELDS = [
     ("resource", "mineral_type", "矿种"),
     ("resource", "resource_summary", "保有资源量摘要"),
     ("ore_quality", "average_grade", "平均品位"),
+    ("ore_quality", "hardness", "矿石硬度"),
+    ("ore_quality", "main_elements", "主要元素成分"),
     ("development", "mining_method", "开采方式"),
     ("development", "production_scale", "生产规模"),
     ("development", "service_life", "服务年限"),
@@ -341,6 +343,31 @@ def geology_prompt(text: str) -> tuple[str, str]:
       "source_quote": "支持该坐标组的原文片段"
     }}
   ],
+  "exploration_works": [
+    {{
+      "work_type": "探矿工作类型，例如 钻探/坑探/槽探(刻槽)/浅井/物探/化探/采样等；没有则 null",
+      "item_name": "工程名称或编号，例如 ZK001、TC1；没有则 null",
+      "workload": "工作量/进尺，带单位，例如 1200 米、35 个；没有则 null",
+      "hole_count": "孔数/工程数量，例如 18 个钻孔；没有则 null",
+      "distribution": "工程分布/布置说明，例如 沿走向 100m 网度、勘探线分布等；没有则 null",
+      "note": "其他补充；没有则 null",
+      "source_quote": "支持该探矿工作的原文短句"
+    }}
+  ],
+  "ore_veins": [
+    {{
+      "vein_name": "矿脉/矿体编号或名称，例如 V1、Ⅰ号矿体；没有则 null",
+      "strike": "走向，例如 NE45°；没有则 null",
+      "dip": "倾向/倾角，例如 倾向 SE，倾角 60°；没有则 null",
+      "distribution": "分布/产状/控制范围说明；没有则 null",
+      "length": "长度，带单位；没有则 null",
+      "thickness": "厚度，带单位；没有则 null",
+      "resource_amount": "该矿脉/矿体资源量，带单位；没有则 null",
+      "quality": "质量/品位描述，带单位；没有则 null",
+      "note": "其他补充；没有则 null",
+      "source_quote": "支持该矿脉的原文短句"
+    }}
+  ],
   "risks": [
     {{
       "risk_type": "权证风险|资源量风险|技术风险|环保风险|土地林地风险|社会风险|经济风险|资料风险|其他",
@@ -375,6 +402,19 @@ def geology_prompt(text: str) -> tuple[str, str]:
 - 同时必须填写 coordinate_geometries。经纬度坐标填 lon/lat；2000 国家大地坐标、CGCS2000、西安80、北京54 等平面坐标填 x/y，并保留完整带号 Y 值。
 - 如果表头写的是“X Y”，按 x/y 填；如果表头写的是“Y X”，必须在 axis_order 中写 y,x，避免横纵坐标颠倒。
 - 如果只有坐标表但暂时无法判断坐标系，也要返回 raw_coordinates 和 points 原始 x/y，coordinate_system 填 null，不要臆造经纬度。
+
+矿石品质抽取规则：
+- 除平均品位外，尽量抽取矿石硬度（hardness）和主要元素成分/化学成分（main_elements，例如 SiO2、Al2O3、Fe2O3 含量）。
+- 数值要保留原文单位和口径，没有就填 null，不要臆造。
+
+探矿工作抽取规则（exploration_works）：
+- 重点抽取“以往地质工作、勘查工作量、完成工作量、探矿工程”等章节中的钻探、坑探、槽探(刻槽)、浅井、物探、化探、采样等工程。
+- 每类工程尽量给出工作量/进尺（workload，如多少米）、工程数量/孔数（hole_count，如多少个钻孔），以及分布/布置网度（distribution）。
+- 同一类工程可合并为一条；不同类型分多条。原文没有探矿工作信息时返回空数组 []。
+
+矿脉/矿体分布抽取规则（ore_veins）：
+- 抽取矿区内各条矿脉或主要矿体，给出编号/名称、走向、倾向倾角、分布产状、长度、厚度、对应资源量和质量/品位。
+- 每条矿脉/矿体一条记录；原文没有则返回空数组 []。
 
 资料内容：
 {ai_context(text)}
@@ -464,6 +504,8 @@ def _save_geology_ai_result(project_id: str, result: dict[str, Any]) -> dict[str
     resources = result.get("resources")
     risks = result.get("risks")
     coordinate_geometries = result.get("coordinate_geometries")
+    exploration_works = result.get("exploration_works")
+    ore_veins = result.get("ore_veins")
     if not isinstance(fields, list):
         fields = []
     if not isinstance(resources, list):
@@ -472,6 +514,10 @@ def _save_geology_ai_result(project_id: str, result: dict[str, Any]) -> dict[str
         risks = []
     if not isinstance(coordinate_geometries, list):
         coordinate_geometries = []
+    if not isinstance(exploration_works, list):
+        exploration_works = []
+    if not isinstance(ore_veins, list):
+        ore_veins = []
 
     expected_by_key = {key: (module, label) for module, key, label in EXPECTED_FIELDS}
     seen_keys: set[str] = set()
@@ -540,6 +586,39 @@ def _save_geology_ai_result(project_id: str, result: dict[str, Any]) -> dict[str
             )
         replace_project_resources(conn, project_id, normalized_resources)
 
+        normalized_works = [
+            {
+                "work_type": item.get("work_type"),
+                "item_name": item.get("item_name"),
+                "workload": item.get("workload"),
+                "hole_count": item.get("hole_count"),
+                "distribution": item.get("distribution"),
+                "note": item.get("note"),
+                "source_refs": _source_refs(item),
+            }
+            for item in exploration_works
+            if isinstance(item, dict)
+        ]
+        replace_project_exploration_works(conn, project_id, normalized_works)
+
+        normalized_veins = [
+            {
+                "vein_name": item.get("vein_name"),
+                "strike": item.get("strike"),
+                "dip": item.get("dip"),
+                "distribution": item.get("distribution"),
+                "length": item.get("length"),
+                "thickness": item.get("thickness"),
+                "resource_amount": item.get("resource_amount"),
+                "quality": item.get("quality"),
+                "note": item.get("note"),
+                "source_refs": _source_refs(item),
+            }
+            for item in ore_veins
+            if isinstance(item, dict)
+        ]
+        replace_project_ore_veins(conn, project_id, normalized_veins)
+
         conn.execute("DELETE FROM risks WHERE project_id = ? AND status = 'open'", (project_id,))
         saved_risks: list[dict[str, Any]] = []
         for item in risks:
@@ -583,7 +662,14 @@ def _save_geology_ai_result(project_id: str, result: dict[str, Any]) -> dict[str
             extra_assignments=["risk_level = ?", "status = 'analyzed'"],
             extra_params=(_risk_level_from_risks(saved_risks),),
         )
-    return {"fields": len(fields), "resources": len(normalized_resources), "risks": len(saved_risks), "geometries": geometry_count}
+    return {
+        "fields": len(fields),
+        "resources": len(normalized_resources),
+        "risks": len(saved_risks),
+        "geometries": geometry_count,
+        "exploration_works": len(normalized_works),
+        "ore_veins": len(normalized_veins),
+    }
 
 
 def analyze_geology(project_id: str) -> dict[str, Any]:

@@ -50,9 +50,8 @@
       <section id="projectPanel" class="project-panel hidden">
         <nav class="tabs" id="tabs">
           <button class="tab active" data-tab="overview">总览</button>
-          <button class="tab" data-tab="files">资料</button>
+          <button class="tab" data-tab="source">资料源</button>
           <button class="tab" data-tab="analysis">分析</button>
-          <button class="tab" data-tab="auction">公告</button>
           <button class="tab" data-tab="map">地图</button>
           <button class="tab" data-tab="reports">报告</button>
         </nav>
@@ -86,7 +85,7 @@
           </section>
         </div>
 
-        <div class="tab-content" id="tab-files">
+        <div class="tab-content" id="tab-source">
           <div class="section-head">
             <h3>资料文件</h3>
           </div>
@@ -107,6 +106,15 @@
               <tbody id="filesTable"></tbody>
             </table>
           </div>
+
+          <div class="section-head source-subhead">
+            <h3>拍卖信息</h3>
+          </div>
+          <form id="noticeForm" class="notice-strip">
+            <input id="noticeUrl" type="url" placeholder="粘贴拍卖、挂牌或协议出让公告链接">
+            <button class="primary-btn" type="submit">抓取分析</button>
+          </form>
+          <div id="noticeList" class="notice-list"></div>
         </div>
 
         <div class="tab-content" id="tab-analysis">
@@ -125,6 +133,28 @@
             </section>
           </div>
           <section>
+            <h4>矿区坐标</h4>
+            <div id="coordinateBlock" class="coordinate-block"></div>
+          </section>
+          <section>
+            <h4>探矿工作</h4>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>工作类型</th><th>工程名称/编号</th><th>工作量/进尺</th><th>孔数/数量</th><th>分布/网度</th><th>备注</th></tr></thead>
+                <tbody id="explorationWorksTable"></tbody>
+              </table>
+            </div>
+          </section>
+          <section>
+            <h4>矿脉/矿体分布</h4>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>矿脉/矿体</th><th>走向</th><th>倾向/倾角</th><th>分布/产状</th><th>长度</th><th>厚度</th><th>资源量</th><th>质量/品位</th></tr></thead>
+                <tbody id="oreVeinsTable"></tbody>
+              </table>
+            </div>
+          </section>
+          <section>
             <h4>资源量</h4>
             <div class="table-wrap">
               <table>
@@ -133,17 +163,6 @@
               </table>
             </div>
           </section>
-        </div>
-
-        <div class="tab-content" id="tab-auction">
-          <div class="section-head">
-            <h3>公告链接分析</h3>
-          </div>
-          <form id="noticeForm" class="notice-strip">
-            <input id="noticeUrl" type="url" placeholder="粘贴拍卖、挂牌或协议出让公告链接">
-            <button class="primary-btn" type="submit">抓取分析</button>
-          </form>
-          <div id="noticeList" class="notice-list"></div>
         </div>
 
         <div class="tab-content" id="tab-map">

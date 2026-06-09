@@ -61,6 +61,9 @@ function bindEvents() {
 
     const ignoreButton = event.target.closest('[data-ignore-risk]');
     if (ignoreButton) await ignoreRisk(ignoreButton.dataset.ignoreRisk);
+
+    const copyCoordButton = event.target.closest('[data-copy-coordinates]');
+    if (copyCoordButton) await copyCoordinates();
   }));
 }
 

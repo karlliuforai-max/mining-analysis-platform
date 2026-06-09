@@ -416,6 +416,40 @@ td select {
   font-size: 13px;
 }
 
+.source-subhead {
+  margin-top: 28px;
+}
+
+.coordinate-block {
+  display: grid;
+  gap: 8px;
+}
+
+.coordinate-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  color: #213040;
+}
+
+.coordinate-text {
+  margin: 0;
+  padding: 10px 12px;
+  background: #f3f6f8;
+  border: 1px solid #d8dee6;
+  border-radius: 8px;
+  font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-all;
+  max-height: 260px;
+  overflow: auto;
+}
+
 .risk-list,
 .notice-list,
 .reports-list {

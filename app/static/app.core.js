@@ -4,6 +4,8 @@ const state = {
   files: [],
   fields: [],
   resources: [],
+  explorationWorks: [],
+  oreVeins: [],
   risks: [],
   notices: [],
   documentCoordinates: [],
@@ -114,16 +116,21 @@ function displayText(value, fallback = '未提取') {
   return String(value);
 }
 
+// 板块顺序与归属按开发文档 v0.0.7 第 6.2 节调整。
+// 坐标相关字段（coordinates / coordinate_system）单独以坐标表格呈现，矿种/资源量摘要
+// 详情已在资源量板块展示，均不在通用字段分组里渲染（见 ANALYSIS_FIELD_HIDDEN）。
 const FIELD_GROUPS = [
-  { title: '矿权相关', keys: ['mine_name', 'right_type', 'location', 'area', 'mining_elevation', 'coordinates', 'coordinate_system'] },
-  { title: '编制相关', keys: ['report_name', 'compiler', 'client', 'report_date'] },
+  { title: '矿权相关', keys: ['mine_name', 'right_type', 'right_no', 'valid_until'] },
+  { title: '位置/范围', keys: ['location', 'area', 'mining_elevation'] },
   { title: '矿山条件', keys: ['exploration_level', 'mining_method', 'production_scale', 'service_life', 'recoverable_reserve'] },
-  { title: '资源量相关', keys: ['mineral_type', 'resource_summary'] },
-  { title: '矿石品质', keys: ['average_grade'] },
+  { title: '矿石品质', keys: ['average_grade', 'hardness', 'main_elements'] },
   { title: '选矿工艺', keys: ['processing_method'] },
   { title: '水工环条件', keys: ['hydrogeology', 'engineering_geology', 'environmental_geology'] },
-  { title: '证照资料', keys: ['right_no', 'valid_until'] },
+  { title: '编制相关', keys: ['report_name', 'compiler', 'client', 'report_date'] },
 ];
+
+// 这些字段不在通用字段分组里展示：坐标走独立坐标表，矿种/资源量摘要已在资源量板块。
+const ANALYSIS_FIELD_HIDDEN = new Set(['coordinates', 'coordinate_system', 'mineral_type', 'resource_summary']);
 
 const FIELD_GROUP_BY_KEY = FIELD_GROUPS.reduce((acc, group, groupIndex) => {
   group.keys.forEach((key, keyIndex) => {

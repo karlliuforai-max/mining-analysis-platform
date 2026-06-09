@@ -50,6 +50,8 @@ PROJECT_COLLECTIONS = {
     "map-geometries": "SELECT * FROM map_geometries WHERE project_id = ? ORDER BY created_at DESC",
     "auction-notices": "SELECT * FROM auction_notices WHERE project_id = ? ORDER BY created_at DESC",
     "reports": "SELECT * FROM reports WHERE project_id = ? ORDER BY generated_at DESC",
+    "exploration-works": "SELECT * FROM exploration_works WHERE project_id = ? ORDER BY created_at",
+    "ore-veins": "SELECT * FROM ore_veins WHERE project_id = ? ORDER BY created_at",
 }
 
 

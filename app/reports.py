@@ -21,6 +21,8 @@ def generate_summary_report(project_id: str) -> dict[str, str]:
         files = conn.execute("SELECT * FROM project_files WHERE project_id = ? ORDER BY created_at", (project_id,)).fetchall()
         fields = conn.execute("SELECT * FROM extracted_fields WHERE project_id = ? ORDER BY module, field_label", (project_id,)).fetchall()
         resources = conn.execute("SELECT * FROM resource_items WHERE project_id = ? ORDER BY mineral_name, resource_category", (project_id,)).fetchall()
+        exploration_works = conn.execute("SELECT * FROM exploration_works WHERE project_id = ? ORDER BY created_at", (project_id,)).fetchall()
+        ore_veins = conn.execute("SELECT * FROM ore_veins WHERE project_id = ? ORDER BY created_at", (project_id,)).fetchall()
         risks = conn.execute("SELECT * FROM risks WHERE project_id = ? ORDER BY CASE level WHEN '高' THEN 1 WHEN '中' THEN 2 WHEN '低' THEN 3 ELSE 4 END", (project_id,)).fetchall()
         notices = conn.execute("SELECT * FROM auction_notices WHERE project_id = ? ORDER BY created_at DESC", (project_id,)).fetchall()
 
@@ -74,6 +76,16 @@ def generate_summary_report(project_id: str) -> dict[str, str]:
   <h2>资源量</h2>
   <table><tr><th>矿种</th><th>范围/来源口径</th><th>类别</th><th>编码</th><th>矿石量</th><th>金属/矿物量</th><th>品位</th><th>口径</th></tr>
     {''.join(f"<tr><td>{esc(row['mineral_name'])}</td><td>{esc(row['resource_scope'] if 'resource_scope' in row.keys() else '')}</td><td>{esc(row['resource_category'])}</td><td>{esc(row['resource_code'])}</td><td>{esc(row['ore_amount'])}</td><td>{esc(row['metal_amount'] or row['mineral_amount'])}</td><td>{esc(row['grade'])}</td><td>{esc(row['data_scope'])}</td></tr>" for row in resources)}
+  </table>
+
+  <h2>探矿工作</h2>
+  <table><tr><th>工作类型</th><th>工程名称/编号</th><th>工作量/进尺</th><th>孔数/数量</th><th>分布/网度</th><th>备注</th></tr>
+    {''.join(f"<tr><td>{esc(row['work_type'])}</td><td>{esc(row['item_name'])}</td><td>{esc(row['workload'])}</td><td>{esc(row['hole_count'])}</td><td>{esc(row['distribution'])}</td><td>{esc(row['note'])}</td></tr>" for row in exploration_works) or '<tr><td colspan="6">暂无探矿工作数据</td></tr>'}
+  </table>
+
+  <h2>矿脉/矿体分布</h2>
+  <table><tr><th>矿脉/矿体</th><th>走向</th><th>倾向/倾角</th><th>分布/产状</th><th>长度</th><th>厚度</th><th>资源量</th><th>质量/品位</th></tr>
+    {''.join(f"<tr><td>{esc(row['vein_name'])}</td><td>{esc(row['strike'])}</td><td>{esc(row['dip'])}</td><td>{esc(row['distribution'])}</td><td>{esc(row['length'])}</td><td>{esc(row['thickness'])}</td><td>{esc(row['resource_amount'])}</td><td>{esc(row['quality'])}</td></tr>" for row in ore_veins) or '<tr><td colspan="8">暂无矿脉/矿体数据</td></tr>'}
   </table>
 
   <h2>风险预警</h2>

@@ -33,29 +33,20 @@ function renderNotices() {
         <span class="status-badge">${escapeHtml(compact(notice.is_clean_transfer))}</span>
       </header>
       <div class="notice-summary-line">
-        <span>矿山：${escapeHtml(compact(notice.mine_name || notice.mining_right_name))}</span>
-        <span>矿种：${escapeHtml(compact(notice.mineral_type))}</span>
+        <span>出让方式：${escapeHtml(compact(notice.notice_type))}</span>
         <span>起始价：${escapeHtml(compact(notice.starting_price))}</span>
         <span>保证金：${escapeHtml(compact(notice.deposit_amount))}</span>
+        <span>出让年限：${escapeHtml(compact(notice.transfer_years))}</span>
       </div>
       <div class="notice-detail">
-        ${noticeSection('标的与矿权', [
+        ${noticeSection('标的与出让', [
           ['公告文号', notice.notice_no],
           ['出让人', notice.transferor],
           ['交易平台', notice.trading_platform],
           ['矿权类型', notice.right_type],
           ['矿业权名称', notice.mining_right_name],
           ['矿业权编号', notice.mining_right_no],
-          ['矿山名称', notice.mine_name],
-          ['矿种', notice.mineral_type],
-          ['位置', notice.location],
-          ['面积', notice.area],
-          ['拐点坐标', notice.coordinates],
-          ['开采标高', notice.elevation],
           ['出让年限', notice.transfer_years],
-          ['资源储量', notice.reserve_summary],
-          ['开采方式', notice.mining_method],
-          ['生产规模', notice.production_scale],
         ])}
         ${noticeSection('交易条件', [
           ['出让方式', notice.notice_type],
