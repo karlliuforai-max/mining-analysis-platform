@@ -250,6 +250,13 @@
   </dialog>
 
   <div id="toast" class="toast hidden"></div>
-  <script src="/static/app.js"></script>
+  <!-- 前端按域拆分为多个文件，依赖共享的全局作用域，须保持以下加载顺序。 -->
+  <script src="/static/app.core.js"></script>
+  <script src="/static/app.projects.js"></script>
+  <script src="/static/app.notices.js"></script>
+  <script src="/static/app.settings.js"></script>
+  <script src="/static/app.map.js"></script>
+  <script src="/static/app.reports.js"></script>
+  <script src="/static/app.main.js"></script>
 </body>
 </html>

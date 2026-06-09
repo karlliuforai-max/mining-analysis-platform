@@ -46,6 +46,53 @@ RESOURCE_ITEM_EXTRA_COLUMNS = {
     "resource_scope": "TEXT",
 }
 
+# 当前 schema 版本。变更结构时：能用幂等的 CREATE/ALTER 表达就放进基线，
+# 需要数据迁移或有序变更则加入 MIGRATIONS 并把版本号 +1。
+SCHEMA_VERSION = 1
+
+# 在已有数据库上幂等补列（按列是否存在判断），兼容旧版本逐表 ALTER 的历史数据。
+_ENSURE_COLUMNS: dict[str, dict[str, str]] = {
+    "auction_notices": AUCTION_NOTICE_EXTRA_COLUMNS,
+    "map_geometries": MAP_GEOMETRY_EXTRA_COLUMNS,
+    "projects": PROJECT_EXTRA_COLUMNS,
+    "resource_items": RESOURCE_ITEM_EXTRA_COLUMNS,
+}
+
+# 外键列索引：列表/详情查询都按 project_id / file_id 过滤，没有索引会全表扫描。
+_INDEXES: tuple[str, ...] = (
+    "CREATE INDEX IF NOT EXISTS idx_project_files_project ON project_files(project_id)",
+    "CREATE INDEX IF NOT EXISTS idx_document_pages_file ON document_pages(file_id)",
+    "CREATE INDEX IF NOT EXISTS idx_extracted_fields_project ON extracted_fields(project_id)",
+    "CREATE INDEX IF NOT EXISTS idx_resource_items_project ON resource_items(project_id)",
+    "CREATE INDEX IF NOT EXISTS idx_ore_bodies_project ON ore_bodies(project_id)",
+    "CREATE INDEX IF NOT EXISTS idx_risks_project ON risks(project_id)",
+    "CREATE INDEX IF NOT EXISTS idx_auction_notices_project ON auction_notices(project_id)",
+    "CREATE INDEX IF NOT EXISTS idx_map_geometries_project ON map_geometries(project_id)",
+    "CREATE INDEX IF NOT EXISTS idx_reports_project ON reports(project_id)",
+)
+
+# 未来的有序迁移：键为目标版本号，值为该版本要执行的 SQL。
+# 仅当数据库 user_version 小于该键时执行，执行完写回 user_version。
+_MIGRATIONS: dict[int, tuple[str, ...]] = {}
+
+
+def _ensure_columns(conn: sqlite3.Connection, table: str, columns: dict[str, str]) -> None:
+    existing = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+    for name, definition in columns.items():
+        if name not in existing:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {definition}")
+
+
+def _run_migrations(conn: sqlite3.Connection) -> None:
+    current = conn.execute("PRAGMA user_version").fetchone()[0]
+    for version in sorted(_MIGRATIONS):
+        if version > current:
+            for statement in _MIGRATIONS[version]:
+                conn.execute(statement)
+            conn.execute(f"PRAGMA user_version = {int(version)}")
+    if current < SCHEMA_VERSION:
+        conn.execute(f"PRAGMA user_version = {int(SCHEMA_VERSION)}")
+
 
 def now() -> str:
     return datetime.now().replace(microsecond=0).isoformat()
@@ -59,8 +106,12 @@ def connect() -> sqlite3.Connection:
     DATA_DIR.mkdir(exist_ok=True)
     UPLOAD_DIR.mkdir(exist_ok=True)
     REPORT_DIR.mkdir(exist_ok=True)
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(DB_PATH, timeout=30)
     conn.row_factory = sqlite3.Row
+    # WAL 允许读写并发，busy_timeout 让并发写排队而不是立即报 "database is locked"。
+    # ThreadingHTTPServer 下多个请求线程会同时访问数据库，这两项是必需的。
+    conn.execute("PRAGMA journal_mode = WAL")
+    conn.execute("PRAGMA busy_timeout = 30000")
     conn.execute("PRAGMA foreign_keys = ON")
     return conn
 
@@ -282,36 +333,50 @@ def init_db() -> None:
                 created_by TEXT,
                 FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
             );
+
+            CREATE TABLE IF NOT EXISTS jobs (
+                id TEXT PRIMARY KEY,
+                project_id TEXT,
+                job_type TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending',
+                result TEXT,
+                error TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
             """
         )
-        existing_columns = {
-            row["name"]
-            for row in conn.execute("PRAGMA table_info(auction_notices)").fetchall()
-        }
-        for name, definition in AUCTION_NOTICE_EXTRA_COLUMNS.items():
-            if name not in existing_columns:
-                conn.execute(f"ALTER TABLE auction_notices ADD COLUMN {name} {definition}")
-        existing_map_columns = {
-            row["name"]
-            for row in conn.execute("PRAGMA table_info(map_geometries)").fetchall()
-        }
-        for name, definition in MAP_GEOMETRY_EXTRA_COLUMNS.items():
-            if name not in existing_map_columns:
-                conn.execute(f"ALTER TABLE map_geometries ADD COLUMN {name} {definition}")
-        existing_project_columns = {
-            row["name"]
-            for row in conn.execute("PRAGMA table_info(projects)").fetchall()
-        }
-        for name, definition in PROJECT_EXTRA_COLUMNS.items():
-            if name not in existing_project_columns:
-                conn.execute(f"ALTER TABLE projects ADD COLUMN {name} {definition}")
-        existing_resource_columns = {
-            row["name"]
-            for row in conn.execute("PRAGMA table_info(resource_items)").fetchall()
-        }
-        for name, definition in RESOURCE_ITEM_EXTRA_COLUMNS.items():
-            if name not in existing_resource_columns:
-                conn.execute(f"ALTER TABLE resource_items ADD COLUMN {name} {definition}")
+        for table, columns in _ENSURE_COLUMNS.items():
+            _ensure_columns(conn, table, columns)
+        for index_sql in _INDEXES:
+            conn.execute(index_sql)
+        _run_migrations(conn)
+
+
+def update_project_fields(
+    conn: sqlite3.Connection,
+    project_id: str,
+    values: dict[str, Any],
+    *,
+    extra_assignments: list[str] | None = None,
+    extra_params: tuple[Any, ...] = (),
+    stamp: str | None = None,
+) -> None:
+    """用 COALESCE(?, col) 方式批量更新 projects 字段，仅在新值非 None 时覆盖原值。
+
+    extra_assignments 追加非 COALESCE 的赋值（例如 "risk_level = ?" 或 "status = 'analyzed'"），
+    其占位参数由 extra_params 按顺序提供。updated_at 自动写入。
+    """
+    stamp = stamp or now()
+    assignments = [f"{col} = COALESCE(?, {col})" for col in values]
+    params: list[Any] = list(values.values())
+    if extra_assignments:
+        assignments.extend(extra_assignments)
+        params.extend(extra_params)
+    assignments.append("updated_at = ?")
+    params.append(stamp)
+    params.append(project_id)
+    conn.execute(f"UPDATE projects SET {', '.join(assignments)} WHERE id = ?", params)
 
 
 def upsert_field(

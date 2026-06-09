@@ -1,12 +1,18 @@
 # 矿业资料分析平台
 
-当前版本：v0.0.6
+当前版本：v0.0.7
 
 矿业资料分析平台是一个面向矿业项目资料管理、地质资料结构化抽取、矿业权公告分析和系统摘要报告生成的本地 Web 应用。一期目标是先跑通“项目建档 → 上传资料 → 解析文本 → DeepSeek AI 抽取 → 人工修正 → 摘要报告”的工作闭环。
 
 ## 快速启动
 
+```bash
+# macOS / Linux
+python app/server.py
+```
+
 ```powershell
+# Windows PowerShell
 python app/server.py
 ```
 
@@ -18,7 +24,13 @@ http://127.0.0.1:8765
 
 修改端口：
 
+```bash
+# macOS / Linux
+MINING_PLATFORM_PORT=9000 python app/server.py
+```
+
 ```powershell
+# Windows PowerShell
 $env:MINING_PLATFORM_PORT=9000
 python app/server.py
 ```
@@ -36,7 +48,13 @@ python app/server.py
 
 也可以使用环境变量：
 
+```bash
+# macOS / Linux
+DEEPSEEK_API_KEY="你的 API Key" DEEPSEEK_MODEL="deepseek-v4-flash" python app/server.py
+```
+
 ```powershell
+# Windows PowerShell
 $env:DEEPSEEK_API_KEY="你的 API Key"
 $env:DEEPSEEK_MODEL="deepseek-v4-flash"
 python app/server.py
@@ -49,6 +67,8 @@ python app/server.py
 - 默认 API Base URL：`https://api.deepseek.com`
 
 说明：当前地质资料分析和公告链接分析默认调用 DeepSeek。未配置 API Key 时，系统会明确提示先配置，不再默认使用本地规则抽取。
+
+离线规则兜底（可选）：设置环境变量 `ALLOW_RULE_FALLBACK=1` 后，若 DeepSeek 调用失败，系统会回退到 `app/rules_fallback.py` 中的纯正则抽取（不联网、精度较低）。默认关闭，仅用于离线或调试场景。
 
 ## 当前能力
 
@@ -78,6 +98,14 @@ python app/server.py
 - 摘要 HTML 报告生成
 - VS Code SQLite 预览辅助：扩展推荐和表结构/CSV 导出任务
 
+## 测试
+
+核心纯逻辑（资源量分类、坐标判别、JSON 解析、数据库迁移等）有单元测试，仅用标准库 `unittest`，无需联网：
+
+```bash
+python -m unittest discover -s tests -t .
+```
+
 ## 目录结构
 
 ```text
@@ -99,7 +127,8 @@ python app/server.py
 │   ├── 矿业资料分析平台开发文档-v0.0.2.md
 │   ├── 矿业资料分析平台开发文档-v0.0.3.md
 │   ├── 矿业资料分析平台开发文档-v0.0.5.md
-│   └── 矿业资料分析平台开发文档-v0.0.6.md
+│   ├── 矿业资料分析平台开发文档-v0.0.6.md
+│   └── 矿业资料分析平台开发文档-v0.0.7.md
 ├── tools/                       # 本地辅助工具
 │   └── sqlite_preview.sh
 ├── 源文件/                      # 示例资料和公告链接
@@ -118,6 +147,7 @@ python app/server.py
 - `v0.0.4`：坐标自动抽取、地图交互升级、投影坐标转换、图层切换和忙碌态管理
 - `v0.0.5`：DeepSeek 结构化坐标组、最新采矿权范围优先、伪点过滤和多列表格点序修复
 - `v0.0.6`：总览和分析字段重构、保有资源量分级表、资源量范围口径识别和 GB/T 17766 编码映射
+- `v0.0.7`：工程优化与加固——长任务后台化、SQLite WAL/迁移框架、错误处理与上传限制、Schema 收敛、规则兜底拆分、单元测试和前端按域拆分
 
 ## 后续升级方向
 

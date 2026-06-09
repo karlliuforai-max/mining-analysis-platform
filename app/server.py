@@ -6,40 +6,51 @@ import os
 import re
 import shutil
 import sys
+import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Callable
 from urllib.parse import parse_qs, unquote, urlparse
 
 try:
     from .analysis import analyze_geology, analyze_notice_text, extract_project_coordinate_sources
-    from .db import UPLOAD_DIR, connect, init_db, new_id, now, row_to_dict, rows_to_dicts
+    from .db import UPLOAD_DIR, connect, init_db, new_id, now, row_to_dict, rows_to_dicts, update_project_fields
+    from .errors import AppError
+    from .jobs import enqueue, get_job
     from .llm import test_deepseek_connection
     from .parsers import fetch_notice, parse_document
     from .reports import generate_summary_report
+    from .schema import AUCTION_NOTICE_COLUMNS
     from .settings import load_settings, save_settings
 except ImportError:
     from analysis import analyze_geology, analyze_notice_text, extract_project_coordinate_sources
-    from db import UPLOAD_DIR, connect, init_db, new_id, now, row_to_dict, rows_to_dicts
+    from db import UPLOAD_DIR, connect, init_db, new_id, now, row_to_dict, rows_to_dicts, update_project_fields
+    from errors import AppError
+    from jobs import enqueue, get_job
     from llm import test_deepseek_connection
     from parsers import fetch_notice, parse_document
     from reports import generate_summary_report
+    from schema import AUCTION_NOTICE_COLUMNS
     from settings import load_settings, save_settings
 
 
 ROOT = Path(__file__).resolve().parent.parent
 STATIC_DIR = ROOT / "app" / "static"
-AUCTION_NOTICE_COLUMNS = [
-    "url", "title", "notice_no", "publish_date", "source_site", "transferor",
-    "trading_platform", "notice_type", "right_type", "mine_name",
-    "mining_right_name", "mining_right_no", "mineral_type", "location",
-    "area", "coordinates", "elevation", "transfer_years", "reserve_summary",
-    "mining_method", "production_scale", "starting_price", "bid_increment",
-    "has_reserve_price", "deposit_amount", "deposit_method", "registration_time",
-    "deposit_deadline", "auction_start_time", "auction_end_time",
-    "qualification_requirements", "application_materials", "payment_requirements",
-    "bank_account", "contact_info", "responsibility_summary", "risk_summary",
-    "risk_items", "is_clean_transfer", "source_quotes", "raw_html_path", "raw_text",
-]
+
+# 请求体上限：JSON 接口很小，文件上传放宽。防止超大请求一次性读入内存撑爆进程。
+MAX_JSON_BYTES = 5 * 1024 * 1024          # 5 MB
+MAX_UPLOAD_BYTES = 200 * 1024 * 1024      # 200 MB（单次 multipart 总大小）
+
+# GET /api/projects/{id}/<name> 形式的只读子集合，统一用一张表驱动，避免重复的路由分支。
+PROJECT_COLLECTIONS = {
+    "files": "SELECT * FROM project_files WHERE project_id = ? ORDER BY created_at DESC",
+    "fields": "SELECT * FROM extracted_fields WHERE project_id = ? ORDER BY module, field_label",
+    "resources": "SELECT * FROM resource_items WHERE project_id = ? ORDER BY mineral_name, resource_category",
+    "risks": "SELECT * FROM risks WHERE project_id = ? ORDER BY CASE level WHEN '高' THEN 1 WHEN '中' THEN 2 WHEN '低' THEN 3 ELSE 4 END, created_at DESC",
+    "map-geometries": "SELECT * FROM map_geometries WHERE project_id = ? ORDER BY created_at DESC",
+    "auction-notices": "SELECT * FROM auction_notices WHERE project_id = ? ORDER BY created_at DESC",
+    "reports": "SELECT * FROM reports WHERE project_id = ? ORDER BY generated_at DESC",
+}
 
 
 def json_dumps(data: object) -> bytes:
@@ -97,33 +108,69 @@ def parse_multipart(body: bytes, content_type: str) -> tuple[dict[str, str], lis
 def update_project_from_notice(conn: object, project_id: str, data: dict[str, object], stamp: str) -> None:
     if not any(data.get(key) for key in ("mine_name", "mining_right_name", "mineral_type", "right_type", "location", "area", "elevation", "mining_method", "production_scale")):
         return
-    conn.execute(
-        """
-        UPDATE projects
-        SET mine_name = COALESCE(?, mine_name),
-            mineral_type = COALESCE(?, mineral_type),
-            right_type = COALESCE(?, right_type),
-            location = COALESCE(?, location),
-            area = COALESCE(?, area),
-            mining_elevation = COALESCE(?, mining_elevation),
-            mining_method = COALESCE(?, mining_method),
-            production_scale = COALESCE(?, production_scale),
-            updated_at = ?
-        WHERE id = ?
-        """,
-        (
-            data.get("mine_name") or data.get("mining_right_name"),
-            data.get("mineral_type"),
-            data.get("right_type"),
-            data.get("location"),
-            data.get("area"),
-            data.get("elevation"),
-            data.get("mining_method"),
-            data.get("production_scale"),
-            stamp,
-            project_id,
-        ),
+    update_project_fields(
+        conn,
+        project_id,
+        {
+            "mine_name": data.get("mine_name") or data.get("mining_right_name"),
+            "mineral_type": data.get("mineral_type"),
+            "right_type": data.get("right_type"),
+            "location": data.get("location"),
+            "area": data.get("area"),
+            "mining_elevation": data.get("elevation"),
+            "mining_method": data.get("mining_method"),
+            "production_scale": data.get("production_scale"),
+        },
+        stamp=stamp,
     )
+
+
+def require_project(project_id: str) -> None:
+    with connect() as conn:
+        if not conn.execute("SELECT 1 FROM projects WHERE id = ?", (project_id,)).fetchone():
+            raise AppError("项目不存在", 404)
+
+
+def run_notice_fetch_job(project_id: str, url: str) -> dict[str, object]:
+    raw_dir = ROOT / "data" / "raw_pages" / project_id
+    seed = fetch_notice(url, raw_dir)
+    data = analyze_notice_text(seed["raw_text"], seed)
+    notice_id = new_id("notice")
+    stamp = now()
+    with connect() as conn:
+        conn.execute(
+            f"""
+            INSERT INTO auction_notices (
+                id, project_id, {', '.join(AUCTION_NOTICE_COLUMNS)}, created_at, updated_at
+            )
+            VALUES ({', '.join(['?'] * (len(AUCTION_NOTICE_COLUMNS) + 4))})
+            """,
+            (notice_id, project_id, *[data.get(col) for col in AUCTION_NOTICE_COLUMNS], stamp, stamp),
+        )
+        update_project_from_notice(conn, project_id, data, stamp)
+        row = conn.execute("SELECT * FROM auction_notices WHERE id = ?", (notice_id,)).fetchone()
+    return row_to_dict(row) or {}
+
+
+def run_notice_reanalyze_job(notice_id: str) -> dict[str, object]:
+    with connect() as conn:
+        row = conn.execute("SELECT * FROM auction_notices WHERE id = ?", (notice_id,)).fetchone()
+        if not row:
+            raise AppError("公告不存在", 404)
+        raw_text = str(row["raw_text"] or "").strip()
+        if not raw_text:
+            raise AppError("公告原文为空，无法重新分析")
+        seed = {key: row[key] for key in ("url", "title", "publish_date", "source_site", "raw_html_path") if key in row.keys()}
+        data = analyze_notice_text(raw_text, seed)
+        data["raw_text"] = raw_text
+        stamp = now()
+        updates = {key: data.get(key) for key in AUCTION_NOTICE_COLUMNS if key not in {"url", "raw_text"}}
+        updates["updated_at"] = stamp
+        assignments = ", ".join(f"{key} = ?" for key in updates)
+        conn.execute(f"UPDATE auction_notices SET {assignments} WHERE id = ?", (*updates.values(), notice_id))
+        update_project_from_notice(conn, row["project_id"], data, stamp)
+        updated = conn.execute("SELECT * FROM auction_notices WHERE id = ?", (notice_id,)).fetchone()
+    return row_to_dict(updated) or {}
 
 
 class AppHandler(BaseHTTPRequestHandler):
@@ -143,36 +190,50 @@ class AppHandler(BaseHTTPRequestHandler):
     def send_error_json(self, message: str, status: int = 400) -> None:
         self.send_json({"error": message}, status)
 
+    def _content_length(self) -> int:
+        try:
+            return int(self.headers.get("Content-Length", "0") or "0")
+        except ValueError:
+            return 0
+
+    def read_body(self, max_bytes: int) -> bytes:
+        length = self._content_length()
+        if length > max_bytes:
+            raise AppError(f"请求体过大，上限 {max_bytes // (1024 * 1024)}MB", 413)
+        return self.rfile.read(length) if length else b""
+
     def read_json(self) -> dict[str, object]:
-        length = int(self.headers.get("Content-Length", "0"))
-        if not length:
+        raw = self.read_body(MAX_JSON_BYTES)
+        if not raw:
             return {}
-        raw = self.rfile.read(length)
         return json.loads(raw.decode("utf-8"))
 
-    def do_GET(self) -> None:
+    def _dispatch(self, route: "Callable[[], None]") -> None:
         try:
-            self.route_get()
-        except Exception as exc:
-            self.send_error_json(str(exc), 500)
+            route()
+        except AppError as exc:
+            self.send_error_json(exc.message, exc.status)
+        except (ValueError, RuntimeError) as exc:
+            # 业务侧主动抛出的错误，提示信息为可展示的中文文案（如 DeepSeek 反馈）。
+            self.send_error_json(str(exc), 400)
+        except BrokenPipeError:
+            pass  # 客户端断开，无需处理
+        except Exception:
+            # 未预期的异常：完整堆栈进后端日志，对外只给通用提示，避免泄露内部细节。
+            traceback.print_exc()
+            self.send_error_json("服务器内部错误，请查看后端日志", 500)
+
+    def do_GET(self) -> None:
+        self._dispatch(self.route_get)
 
     def do_POST(self) -> None:
-        try:
-            self.route_post()
-        except Exception as exc:
-            self.send_error_json(str(exc), 500)
+        self._dispatch(self.route_post)
 
     def do_PATCH(self) -> None:
-        try:
-            self.route_patch()
-        except Exception as exc:
-            self.send_error_json(str(exc), 500)
+        self._dispatch(self.route_patch)
 
     def do_DELETE(self) -> None:
-        try:
-            self.route_delete()
-        except Exception as exc:
-            self.send_error_json(str(exc), 500)
+        self._dispatch(self.route_delete)
 
     def serve_static(self, path: str) -> None:
         if path == "/":
@@ -203,6 +264,9 @@ class AppHandler(BaseHTTPRequestHandler):
             return self.send_json({"ok": True, "time": now()})
         if path == "/api/settings":
             return self.send_json(load_settings(include_secret=False))
+        if len(segments) == 3 and segments[:2] == ["api", "jobs"]:
+            job = get_job(segments[2])
+            return self.send_json(job or {"error": "任务不存在"}, 200 if job else 404)
         if segments == ["api", "projects"]:
             with connect() as conn:
                 rows = conn.execute("SELECT * FROM projects ORDER BY updated_at DESC").fetchall()
@@ -211,36 +275,12 @@ class AppHandler(BaseHTTPRequestHandler):
             with connect() as conn:
                 row = conn.execute("SELECT * FROM projects WHERE id = ?", (segments[2],)).fetchone()
             return self.send_json(row_to_dict(row) or {}, 200 if row else 404)
-        if len(segments) == 4 and segments[:2] == ["api", "projects"] and segments[3] == "files":
+        if len(segments) == 4 and segments[:2] == ["api", "projects"] and segments[3] in PROJECT_COLLECTIONS:
             with connect() as conn:
-                rows = conn.execute("SELECT * FROM project_files WHERE project_id = ? ORDER BY created_at DESC", (segments[2],)).fetchall()
-            return self.send_json({"items": rows_to_dicts(rows)})
-        if len(segments) == 4 and segments[:2] == ["api", "projects"] and segments[3] == "fields":
-            with connect() as conn:
-                rows = conn.execute("SELECT * FROM extracted_fields WHERE project_id = ? ORDER BY module, field_label", (segments[2],)).fetchall()
-            return self.send_json({"items": rows_to_dicts(rows)})
-        if len(segments) == 4 and segments[:2] == ["api", "projects"] and segments[3] == "resources":
-            with connect() as conn:
-                rows = conn.execute("SELECT * FROM resource_items WHERE project_id = ? ORDER BY mineral_name, resource_category", (segments[2],)).fetchall()
-            return self.send_json({"items": rows_to_dicts(rows)})
-        if len(segments) == 4 and segments[:2] == ["api", "projects"] and segments[3] == "risks":
-            with connect() as conn:
-                rows = conn.execute("SELECT * FROM risks WHERE project_id = ? ORDER BY CASE level WHEN '高' THEN 1 WHEN '中' THEN 2 WHEN '低' THEN 3 ELSE 4 END, created_at DESC", (segments[2],)).fetchall()
+                rows = conn.execute(PROJECT_COLLECTIONS[segments[3]], (segments[2],)).fetchall()
             return self.send_json({"items": rows_to_dicts(rows)})
         if len(segments) == 4 and segments[:2] == ["api", "projects"] and segments[3] == "document-coordinates":
             return self.send_json({"items": extract_project_coordinate_sources(segments[2])})
-        if len(segments) == 4 and segments[:2] == ["api", "projects"] and segments[3] == "map-geometries":
-            with connect() as conn:
-                rows = conn.execute("SELECT * FROM map_geometries WHERE project_id = ? ORDER BY created_at DESC", (segments[2],)).fetchall()
-            return self.send_json({"items": rows_to_dicts(rows)})
-        if len(segments) == 4 and segments[:2] == ["api", "projects"] and segments[3] == "auction-notices":
-            with connect() as conn:
-                rows = conn.execute("SELECT * FROM auction_notices WHERE project_id = ? ORDER BY created_at DESC", (segments[2],)).fetchall()
-            return self.send_json({"items": rows_to_dicts(rows)})
-        if len(segments) == 4 and segments[:2] == ["api", "projects"] and segments[3] == "reports":
-            with connect() as conn:
-                rows = conn.execute("SELECT * FROM reports WHERE project_id = ? ORDER BY generated_at DESC", (segments[2],)).fetchall()
-            return self.send_json({"items": rows_to_dicts(rows)})
         if len(segments) == 4 and segments[:2] == ["api", "reports"] and segments[3] == "download":
             report_id = segments[2]
             with connect() as conn:
@@ -310,8 +350,8 @@ class AppHandler(BaseHTTPRequestHandler):
 
         if len(segments) == 4 and segments[:2] == ["api", "projects"] and segments[3] == "files":
             project_id = segments[2]
-            length = int(self.headers.get("Content-Length", "0"))
-            fields, files = parse_multipart(self.rfile.read(length), self.headers.get("Content-Type", ""))
+            body = self.read_body(MAX_UPLOAD_BYTES)
+            fields, files = parse_multipart(body, self.headers.get("Content-Type", ""))
             if not files:
                 return self.send_error_json("没有收到文件")
             created = []
@@ -387,7 +427,10 @@ class AppHandler(BaseHTTPRequestHandler):
             return self.send_json({"status": status, "pages": len(result["pages"]), "error": result["error"]})
 
         if len(segments) == 5 and segments[:2] == ["api", "projects"] and segments[3:] == ["analysis", "geology"]:
-            return self.send_json(analyze_geology(segments[2]))
+            project_id = segments[2]
+            require_project(project_id)
+            job_id = enqueue(project_id, "analysis_geology", lambda: analyze_geology(project_id))
+            return self.send_json({"job_id": job_id, "status": "pending"}, 202)
 
         if len(segments) == 5 and segments[:2] == ["api", "projects"] and segments[3:] == ["auction-notices", "fetch"]:
             payload = self.read_json()
@@ -395,72 +438,51 @@ class AppHandler(BaseHTTPRequestHandler):
             if not url:
                 return self.send_error_json("公告链接不能为空")
             project_id = segments[2]
-            raw_dir = ROOT / "data" / "raw_pages" / project_id
-            seed = fetch_notice(url, raw_dir)
-            data = analyze_notice_text(seed["raw_text"], seed)
-            notice_id = new_id("notice")
-            stamp = now()
-            with connect() as conn:
-                exists = conn.execute("SELECT id FROM projects WHERE id = ?", (project_id,)).fetchone()
-                if not exists:
-                    return self.send_error_json("项目不存在", 404)
-                conn.execute(
-                    f"""
-                    INSERT INTO auction_notices (
-                        id, project_id, {', '.join(AUCTION_NOTICE_COLUMNS)}, created_at, updated_at
-                    )
-                    VALUES ({', '.join(['?'] * (len(AUCTION_NOTICE_COLUMNS) + 4))})
-                    """,
-                    (notice_id, project_id, *[data.get(col) for col in AUCTION_NOTICE_COLUMNS], stamp, stamp),
-                )
-                update_project_from_notice(conn, project_id, data, stamp)
-                row = conn.execute("SELECT * FROM auction_notices WHERE id = ?", (notice_id,)).fetchone()
-            return self.send_json(row_to_dict(row), 201)
+            require_project(project_id)
+            job_id = enqueue(project_id, "notice_fetch", lambda: run_notice_fetch_job(project_id, url))
+            return self.send_json({"job_id": job_id, "status": "pending"}, 202)
 
         if len(segments) == 4 and segments[:2] == ["api", "auction-notices"] and segments[3] == "analyze":
             notice_id = segments[2]
-            with connect() as conn:
-                row = conn.execute("SELECT * FROM auction_notices WHERE id = ?", (notice_id,)).fetchone()
-                if not row:
-                    return self.send_error_json("公告不存在", 404)
-                raw_text = str(row["raw_text"] or "").strip()
-                if not raw_text:
-                    return self.send_error_json("公告原文为空，无法重新分析")
-                seed = {key: row[key] for key in ("url", "title", "publish_date", "source_site", "raw_html_path") if key in row.keys()}
-                data = analyze_notice_text(raw_text, seed)
-                data["raw_text"] = raw_text
-                stamp = now()
-                updates = {key: data.get(key) for key in AUCTION_NOTICE_COLUMNS if key not in {"url", "raw_text"}}
-                updates["updated_at"] = stamp
-                assignments = ", ".join(f"{key} = ?" for key in updates)
-                conn.execute(f"UPDATE auction_notices SET {assignments} WHERE id = ?", (*updates.values(), notice_id))
-                update_project_from_notice(conn, row["project_id"], data, stamp)
-                updated = conn.execute("SELECT * FROM auction_notices WHERE id = ?", (notice_id,)).fetchone()
-            return self.send_json(row_to_dict(updated) or {})
+            job_id = enqueue(None, "notice_reanalyze", lambda: run_notice_reanalyze_job(notice_id))
+            return self.send_json({"job_id": job_id, "status": "pending"}, 202)
 
         if len(segments) == 5 and segments[:2] == ["api", "projects"] and segments[3:] == ["reports", "summary"]:
             return self.send_json(generate_summary_report(segments[2]), 201)
 
         return self.send_error_json("接口不存在", 404)
 
+    def patch_record(self, table: str, record_id: str, updates: dict[str, object]) -> None:
+        """按白名单字段更新单条记录并返回最新行；无可更新字段时报 400。"""
+        if not updates:
+            return self.send_error_json("没有可更新字段")
+        updates = {**updates, "updated_at": now()}
+        assignments = ", ".join(f"{key} = ?" for key in updates)
+        with connect() as conn:
+            conn.execute(f"UPDATE {table} SET {assignments} WHERE id = ?", (*updates.values(), record_id))
+            row = conn.execute(f"SELECT * FROM {table} WHERE id = ?", (record_id,)).fetchone()
+        return self.send_json(row_to_dict(row) or {}, 200 if row else 404)
+
+    # PATCH /api/<resource>/{id} 白名单字段，统一用 patch_record 处理。
+    PATCH_RESOURCES = {
+        "projects": {
+            "name", "mine_name", "mineral_type", "right_type", "location", "area",
+            "valid_until", "mining_elevation", "exploration_level", "mining_method",
+            "production_scale", "resource_summary", "risk_level", "status",
+        },
+        "risks": {"level", "title", "description", "suggestion", "user_note", "status"},
+        "auction-notices": set(AUCTION_NOTICE_COLUMNS) - {"url", "source_site", "raw_html_path", "raw_text"},
+    }
+    PATCH_TABLES = {"projects": "projects", "risks": "risks", "auction-notices": "auction_notices"}
+
     def route_patch(self) -> None:
         segments = [unquote(seg) for seg in urlparse(self.path).path.strip("/").split("/") if seg]
         payload = self.read_json()
-        allowed_project = {
-            "name", "mine_name", "mineral_type", "right_type", "location", "area",
-            "valid_until", "mining_elevation", "exploration_level", "mining_method",
-            "production_scale", "resource_summary", "risk_level", "status"
-        }
-        if len(segments) == 3 and segments[:2] == ["api", "projects"]:
-            updates = {key: payload.get(key) for key in allowed_project if key in payload}
-            if not updates:
-                return self.send_error_json("没有可更新字段")
-            updates["updated_at"] = now()
-            with connect() as conn:
-                assignments = ", ".join(f"{key} = ?" for key in updates)
-                conn.execute(f"UPDATE projects SET {assignments} WHERE id = ?", (*updates.values(), segments[2]))
-                row = conn.execute("SELECT * FROM projects WHERE id = ?", (segments[2],)).fetchone()
-            return self.send_json(row_to_dict(row) or {}, 200 if row else 404)
+        if len(segments) == 3 and segments[0] == "api" and segments[1] in self.PATCH_RESOURCES:
+            resource = segments[1]
+            allowed = self.PATCH_RESOURCES[resource]
+            updates = {key: payload.get(key) for key in allowed if key in payload}
+            return self.patch_record(self.PATCH_TABLES[resource], segments[2], updates)
 
         if len(segments) == 3 and segments[:2] == ["api", "fields"]:
             value = payload.get("final_value")
@@ -474,30 +496,6 @@ class AppHandler(BaseHTTPRequestHandler):
                     (value, value, now(), segments[2]),
                 )
                 row = conn.execute("SELECT * FROM extracted_fields WHERE id = ?", (segments[2],)).fetchone()
-            return self.send_json(row_to_dict(row) or {}, 200 if row else 404)
-
-        if len(segments) == 3 and segments[:2] == ["api", "risks"]:
-            allowed = {"level", "title", "description", "suggestion", "user_note", "status"}
-            updates = {key: payload.get(key) for key in allowed if key in payload}
-            if not updates:
-                return self.send_error_json("没有可更新字段")
-            updates["updated_at"] = now()
-            with connect() as conn:
-                assignments = ", ".join(f"{key} = ?" for key in updates)
-                conn.execute(f"UPDATE risks SET {assignments} WHERE id = ?", (*updates.values(), segments[2]))
-                row = conn.execute("SELECT * FROM risks WHERE id = ?", (segments[2],)).fetchone()
-            return self.send_json(row_to_dict(row) or {}, 200 if row else 404)
-
-        if len(segments) == 3 and segments[:2] == ["api", "auction-notices"]:
-            allowed = set(AUCTION_NOTICE_COLUMNS) - {"url", "source_site", "raw_html_path", "raw_text"}
-            updates = {key: payload.get(key) for key in allowed if key in payload}
-            if not updates:
-                return self.send_error_json("没有可更新字段")
-            updates["updated_at"] = now()
-            with connect() as conn:
-                assignments = ", ".join(f"{key} = ?" for key in updates)
-                conn.execute(f"UPDATE auction_notices SET {assignments} WHERE id = ?", (*updates.values(), segments[2]))
-                row = conn.execute("SELECT * FROM auction_notices WHERE id = ?", (segments[2],)).fetchone()
             return self.send_json(row_to_dict(row) or {}, 200 if row else 404)
 
         return self.send_error_json("接口不存在", 404)

@@ -1,5 +1,21 @@
 # 更新日志
 
+## v0.0.7 - 2026-06-09
+
+本版本为工程优化与稳定性加固，无新增业务功能。
+
+- 地质资料分析、公告抓取分析、公告重新分析三个长耗时接口改为后台任务：请求立即返回 `job_id`（202），前端通过 `/api/jobs/{id}` 轮询结果，避免请求线程被 DeepSeek 调用长时间阻塞。
+- SQLite 连接启用 WAL 和 `busy_timeout`，缓解多线程并发读写下的 `database is locked`。
+- 新增 `schema_version`（`PRAGMA user_version`）迁移框架，并为各表外键列补充索引。
+- 服务端错误处理区分业务错误与未预期异常：业务错误返回可读提示，未预期异常记录完整堆栈到后端日志、对外只返回通用提示，避免泄露内部细节。
+- 新增 JSON 5MB、文件上传 200MB 的请求体上限，防止超大请求一次性读入内存。
+- 公告字段列定义统一收敛到 `app/schema.py`，消除 server/analysis/db 三处重复；项目字段 COALESCE 更新抽象为 `update_project_fields`。
+- 只读项目子集合 GET 接口改为表驱动路由，PATCH 更新抽象为统一辅助方法。
+- 离线规则兜底逻辑（仅 `ALLOW_RULE_FALLBACK=1` 时启用）从 `analysis.py` 拆分到 `app/rules_fallback.py` 并补充文档。
+- 新增 `tests/` 单元测试（标准库 `unittest`，29 个用例），覆盖资源量分类、坐标判别、JSON 解析、数据库迁移等纯逻辑。
+- 前端 `app.js` 按域拆分为 `app.core/projects/notices/settings/map/reports/main.js`，保持原有全局作用域与加载顺序。
+- 清理无用的空数据库文件 `data/mining_platform.db`，README 启动说明补充 macOS/Linux 命令。
+
 ## v0.0.6 - 2026-06-09
 
 - 总览页新增矿权有效期、采高范围字段，移除项目阶段字段，并按矿权、位置、资源和开发条件重新整理基础信息排布。
