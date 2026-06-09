@@ -6,10 +6,12 @@ import re
 from typing import Any
 
 try:
-    from .db import connect, new_id, now, replace_project_resources, upsert_field
+    from .coordinates import coordinate_sources_to_geometries, normalize_coordinate_geometries, select_preferred_geometries
+    from .db import connect, new_id, now, replace_project_map_geometries, replace_project_resources, upsert_field
     from .llm import call_deepseek_json
 except ImportError:
-    from db import connect, new_id, now, replace_project_resources, upsert_field
+    from coordinates import coordinate_sources_to_geometries, normalize_coordinate_geometries, select_preferred_geometries
+    from db import connect, new_id, now, replace_project_map_geometries, replace_project_resources, upsert_field
     from llm import call_deepseek_json
 
 
@@ -91,13 +93,22 @@ def _coordinate_system(text: str) -> str | None:
 def _coordinate_score(text: str) -> int:
     score = len(re.findall(r"-?\d+(?:\.\d+)?", text))
     if re.search(r"2000\s*国家大地坐标系|CGCS\s*2000", text, re.I):
+        score += 160
+    if re.search(r"采矿权坐标|采矿权拐点|采矿权范围|采矿权.*坐标|矿区范围由\s*\d+\s*个拐点", text):
+        score += 260
+    if re.search(r"现持有|当前|最新|新采矿许可证|换发采矿|采矿许可证|有效期限|本次为采矿证延续", text):
         score += 120
-    if re.search(r"现持有|新采矿许可证|采矿权范围|矿山拐点|矿山拐点坐标表|本次为采矿证延续", text):
-        score += 100
     if re.search(r"矿区范围由\s*\d+\s*个拐点|矿区范围拐点坐标", text):
         score += 60
-    if re.search(r"资源量估算范围|保有资源量估算范围", text):
-        score -= 50
+    years = [int(value) for value in re.findall(r"(?:19|20)\d{2}", text)]
+    if years:
+        score += min(max(years) - 1900, 140)
+    if re.search(r"资源量估算范围|保有资源量估算范围|储量估算|中心点坐标|地理极值", text):
+        score -= 420
+    if re.search(r"探矿权|勘查区|详查|延伸详查", text):
+        score -= 220
+    if re.search(r"原矿区|原采矿权|历史|1954\s*北京|北京\s*54|1980\s*西安|西安\s*80", text):
+        score -= 260
     if re.search(r"1954\s*北京|北京\s*54|1980\s*西安|西安\s*80", text):
         score -= 20
     if "拐点" in text:
@@ -116,6 +127,18 @@ def _clean_coordinate_text(text: str) -> str:
         previous_line = lines[first_table_line - 1]
         title_line = first_table_line - 1 if "坐标" in previous_line or (re.search(r"表\s*\d", previous_line) and len(previous_line) <= 80) else first_table_line
         lines = lines[title_line:]
+    trimmed: list[str] = []
+    numeric_values_seen = 0
+    for line in lines:
+        nums = re.findall(r"-?\d+(?:\.\d+)?", line)
+        is_header = bool(re.search(r"坐标|拐点|编号|经度|纬度|X\s*[（(]?m|Y\s*[（(]?m|国家大地|CGCS|西安|北京", line, re.I))
+        is_mostly_numeric = bool(nums) and len(re.sub(r"[-\d.\s|,，°′'’″\"()（）mXYxy]+", "", line)) <= 8
+        if numeric_values_seen >= 6 and not is_header and not is_mostly_numeric:
+            break
+        trimmed.append(line)
+        numeric_values_seen += len(nums)
+    if trimmed:
+        lines = trimmed
     last_coord_line = -1
     for index, line in enumerate(lines):
         nums = [float(item) for item in re.findall(r"-?\d+(?:\.\d+)?", line)]
@@ -135,7 +158,8 @@ def _coordinate_sources_from_rows(rows: list[Any], limit: int = 6) -> list[dict[
         text = str(row["text"] or "")
         if not re.search(r"坐标|拐点|矿区范围", text):
             continue
-        for match in re.finditer(r"(?:表\s*\d[-\d]*\s*)?[\s\S]{0,120}(?:拐点坐标|范围坐标|坐标表|矿山直角坐标|中心点坐标)[\s\S]{0,1800}", text):
+        marker = r"拐点坐标|范围坐标|坐标表|坐标一览表|矿山直角坐标|中心点坐标|采矿权坐标|采矿权.*坐标|探矿权.*坐标"
+        for match in re.finditer(rf"(?:表\s*\d[-\d]*\s*)?[\s\S]{{0,160}}(?:{marker})[\s\S]{{0,1800}}", text):
             raw = _clean_coordinate_text(match.group(0))
             if len(re.findall(r"-?\d+(?:\.\d+)?", raw)) < 4:
                 continue
@@ -147,7 +171,7 @@ def _coordinate_sources_from_rows(rows: list[Any], limit: int = 6) -> list[dict[
                 {
                     "file_name": row["file_name"],
                     "page_number": row["page_number"],
-                    "title": first_match(raw, [r"(表\s*\d[-\d]*\s*[^\n]{0,80}(?:坐标|范围)[^\n]{0,80})"]) or "资料坐标",
+                    "title": first_match(raw, [r"(表\s*\d[-\d]*\s*[^\n]{0,80}(?:坐标|范围)[^\n]{0,80})", r"((?:采矿权|探矿权|矿区范围)[^\n]{0,40}坐标[^\n]{0,40})"]) or "资料坐标",
                     "coordinate_system": _coordinate_system(raw),
                     "raw_coordinates": raw,
                     "score": _coordinate_score(raw),
@@ -175,16 +199,43 @@ def extract_project_coordinate_sources(project_id: str, conn: Any | None = None,
         return _coordinate_sources_from_rows(active_conn.execute(sql, (project_id,)).fetchall(), limit)
 
 
-def upsert_project_coordinate_fields(conn: Any, project_id: str) -> int:
+def upsert_project_coordinate_fields(
+    conn: Any,
+    project_id: str,
+    *,
+    update_coordinates: bool = True,
+    update_coordinate_system: bool = True,
+) -> int:
     sources = extract_project_coordinate_sources(project_id, conn, limit=1)
     if not sources:
         return 0
     source = sources[0]
     refs = [{"file": source.get("file_name"), "page": source.get("page_number"), "quote": source.get("raw_coordinates")}]
-    upsert_field(conn, project_id, "right", "coordinates", "矿区拐点坐标", source.get("raw_coordinates"), 0.72, refs)
-    if source.get("coordinate_system"):
+    if update_coordinates:
+        upsert_field(conn, project_id, "right", "coordinates", "矿区拐点坐标", source.get("raw_coordinates"), 0.72, refs)
+    if update_coordinate_system and source.get("coordinate_system"):
         upsert_field(conn, project_id, "right", "coordinate_system", "坐标系统", source.get("coordinate_system"), 0.72, refs)
     return 1
+
+
+def save_project_map_geometries(
+    conn: Any,
+    project_id: str,
+    ai_coordinate_geometries: Any = None,
+    document_sources: list[dict[str, Any]] | None = None,
+) -> int:
+    geometries = normalize_coordinate_geometries(ai_coordinate_geometries)
+    geometries = select_preferred_geometries(geometries)
+    has_drawable_geometry = any(
+        (item.get("normalized_coordinates") or {}).get("points")
+        for item in geometries
+    )
+    if not has_drawable_geometry:
+        if document_sources is None:
+            document_sources = extract_project_coordinate_sources(project_id, conn, limit=12)
+        geometries = coordinate_sources_to_geometries(document_sources)
+    replace_project_map_geometries(conn, project_id, geometries)
+    return len(geometries)
 
 
 def extract_resources(text: str) -> list[dict[str, Any]]:
@@ -345,6 +396,27 @@ def geology_prompt(text: str) -> tuple[str, str]:
       "source_quote": "支持该资源量的原文短句"
     }}
   ],
+  "coordinate_geometries": [
+    {{
+      "name": "坐标组名称，例如 采矿权范围/矿区范围/勘查区块/中心点；没有则填 资料坐标",
+      "geometry_type": "polygon|point|polyline|raw_coordinate_table",
+      "coordinate_system": "WGS84|CGCS2000|2000国家大地坐标系|西安80|北京54|其他；无法判断则 null",
+      "coordinate_format": "lonlat_decimal|lonlat_dms|projected_xy|mixed|unknown",
+      "axis_order": "lon,lat|lat,lon|x,y|y,x；无法判断则 null",
+      "raw_coordinates": "坐标表原文或压缩后的逐行坐标，必须保留点号和原始数值",
+      "points": [
+        {{
+          "id": "点号，例如 1、2、J1",
+          "lon": "经度；仅经纬度资料有此项，否则 null",
+          "lat": "纬度；仅经纬度资料有此项，否则 null",
+          "x": "平面坐标 X/纵坐标/北坐标；仅 2000/西安80/北京54 等投影坐标有此项，否则 null",
+          "y": "平面坐标 Y/横坐标/东坐标；若带 3 度或 6 度带号也要完整保留，例如 35412345.67",
+          "source_quote": "该点所在原文行"
+        }}
+      ],
+      "source_quote": "支持该坐标组的原文片段"
+    }}
+  ],
   "risks": [
     {{
       "risk_type": "权证风险|资源量风险|技术风险|环保风险|土地林地风险|社会风险|经济风险|资料风险|其他",
@@ -372,6 +444,9 @@ def geology_prompt(text: str) -> tuple[str, str]:
 - 坐标值必须保留原文顺序、点号、经纬度/XY 数值和单位，不要改写或省略。
 - 如果资料明示坐标系统，例如 2000 国家大地坐标系、CGCS2000、WGS84、西安80、北京54，也必须抽取到“坐标系统”。
 - 若坐标是经纬度，优先保留为“点号,经度,纬度”的紧凑格式；若是平面坐标，保留原文表格摘要。
+- 同时必须填写 coordinate_geometries。经纬度坐标填 lon/lat；2000 国家大地坐标、CGCS2000、西安80、北京54 等平面坐标填 x/y，并保留完整带号 Y 值。
+- 如果表头写的是“X Y”，按 x/y 填；如果表头写的是“Y X”，必须在 axis_order 中写 y,x，避免横纵坐标颠倒。
+- 如果只有坐标表但暂时无法判断坐标系，也要返回 raw_coordinates 和 points 原始 x/y，coordinate_system 填 null，不要臆造经纬度。
 
 资料内容：
 {ai_context(text)}
@@ -428,15 +503,19 @@ def _save_geology_ai_result(project_id: str, result: dict[str, Any]) -> dict[str
     fields = result.get("fields")
     resources = result.get("resources")
     risks = result.get("risks")
+    coordinate_geometries = result.get("coordinate_geometries")
     if not isinstance(fields, list):
         fields = []
     if not isinstance(resources, list):
         resources = []
     if not isinstance(risks, list):
         risks = []
+    if not isinstance(coordinate_geometries, list):
+        coordinate_geometries = []
 
     expected_by_key = {key: (module, label) for module, key, label in EXPECTED_FIELDS}
     seen_keys: set[str] = set()
+    non_empty_keys: set[str] = set()
     normalized_resources: list[dict[str, Any]] = []
     stamp = now()
 
@@ -455,6 +534,8 @@ def _save_geology_ai_result(project_id: str, result: dict[str, Any]) -> dict[str
             if value == "":
                 value = None
             seen_keys.add(key)
+            if value is not None:
+                non_empty_keys.add(key)
             upsert_field(
                 conn,
                 project_id,
@@ -469,7 +550,15 @@ def _save_geology_ai_result(project_id: str, result: dict[str, Any]) -> dict[str
         for module, key, label in EXPECTED_FIELDS:
             if key not in seen_keys:
                 upsert_field(conn, project_id, module, key, label, None, 0.0, [])
-        upsert_project_coordinate_fields(conn, project_id)
+        document_coordinate_sources = extract_project_coordinate_sources(project_id, conn, limit=12)
+        if "coordinates" not in non_empty_keys or "coordinate_system" not in non_empty_keys:
+            upsert_project_coordinate_fields(
+                conn,
+                project_id,
+                update_coordinates="coordinates" not in non_empty_keys,
+                update_coordinate_system="coordinate_system" not in non_empty_keys,
+            )
+        geometry_count = save_project_map_geometries(conn, project_id, coordinate_geometries, document_coordinate_sources)
 
         for item in resources:
             if not isinstance(item, dict):
@@ -556,7 +645,7 @@ def _save_geology_ai_result(project_id: str, result: dict[str, Any]) -> dict[str
                 project_id,
             ),
         )
-    return {"fields": len(fields), "resources": len(normalized_resources), "risks": len(saved_risks)}
+    return {"fields": len(fields), "resources": len(normalized_resources), "risks": len(saved_risks), "geometries": geometry_count}
 
 
 def analyze_geology(project_id: str) -> dict[str, Any]:
@@ -585,6 +674,7 @@ def _analyze_geology_rules(project_id: str) -> dict[str, Any]:
             refs = [{"quote": snippet(compact, value[:12])}] if value else []
             upsert_field(conn, project_id, module, key, label, value, 0.55 if value else 0.1, refs)
         upsert_project_coordinate_fields(conn, project_id)
+        geometry_count = save_project_map_geometries(conn, project_id)
 
         resources = extract_resources(compact)
         replace_project_resources(conn, project_id, resources)
@@ -652,7 +742,7 @@ def _analyze_geology_rules(project_id: str) -> dict[str, Any]:
                 project_id,
             ),
         )
-    return {"fields": len(FIELD_DEFS), "resources": len(resources), "risks": len(risks)}
+    return {"fields": len(FIELD_DEFS), "resources": len(resources), "risks": len(risks), "geometries": geometry_count}
 
 
 NOTICE_RESULT_KEYS = (

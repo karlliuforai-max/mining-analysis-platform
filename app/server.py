@@ -227,6 +227,10 @@ class AppHandler(BaseHTTPRequestHandler):
             return self.send_json({"items": rows_to_dicts(rows)})
         if len(segments) == 4 and segments[:2] == ["api", "projects"] and segments[3] == "document-coordinates":
             return self.send_json({"items": extract_project_coordinate_sources(segments[2])})
+        if len(segments) == 4 and segments[:2] == ["api", "projects"] and segments[3] == "map-geometries":
+            with connect() as conn:
+                rows = conn.execute("SELECT * FROM map_geometries WHERE project_id = ? ORDER BY created_at DESC", (segments[2],)).fetchall()
+            return self.send_json({"items": rows_to_dicts(rows)})
         if len(segments) == 4 and segments[:2] == ["api", "projects"] and segments[3] == "auction-notices":
             with connect() as conn:
                 rows = conn.execute("SELECT * FROM auction_notices WHERE project_id = ? ORDER BY created_at DESC", (segments[2],)).fetchall()

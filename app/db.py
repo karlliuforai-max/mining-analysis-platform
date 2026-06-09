@@ -31,6 +31,12 @@ AUCTION_NOTICE_EXTRA_COLUMNS = {
     "source_quotes": "TEXT",
 }
 
+MAP_GEOMETRY_EXTRA_COLUMNS = {
+    "name": "TEXT",
+    "source_type": "TEXT",
+    "coordinate_format": "TEXT",
+}
+
 
 def now() -> str:
     return datetime.now().replace(microsecond=0).isoformat()
@@ -273,6 +279,13 @@ def init_db() -> None:
         for name, definition in AUCTION_NOTICE_EXTRA_COLUMNS.items():
             if name not in existing_columns:
                 conn.execute(f"ALTER TABLE auction_notices ADD COLUMN {name} {definition}")
+        existing_map_columns = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(map_geometries)").fetchall()
+        }
+        for name, definition in MAP_GEOMETRY_EXTRA_COLUMNS.items():
+            if name not in existing_map_columns:
+                conn.execute(f"ALTER TABLE map_geometries ADD COLUMN {name} {definition}")
 
 
 def upsert_field(
@@ -347,6 +360,38 @@ def replace_project_resources(
                 json.dumps(item.get("source_refs") or [], ensure_ascii=False),
                 item.get("user_note"),
                 stamp,
+                stamp,
+            ),
+        )
+
+
+def replace_project_map_geometries(
+    conn: sqlite3.Connection, project_id: str, geometries: list[dict[str, Any]]
+) -> None:
+    conn.execute("DELETE FROM map_geometries WHERE project_id = ?", (project_id,))
+    stamp = now()
+    for item in geometries:
+        conn.execute(
+            """
+            INSERT INTO map_geometries (
+                id, project_id, name, source_type, geometry_type, coordinate_system,
+                coordinate_format, raw_coordinates, normalized_coordinates,
+                conversion_status, source_refs, created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                new_id("geom"),
+                project_id,
+                item.get("name"),
+                item.get("source_type"),
+                item.get("geometry_type") or "raw_coordinate_table",
+                item.get("coordinate_system"),
+                item.get("coordinate_format"),
+                item.get("raw_coordinates"),
+                json.dumps(item.get("normalized_coordinates") or {}, ensure_ascii=False),
+                item.get("conversion_status"),
+                json.dumps(item.get("source_refs") or [], ensure_ascii=False),
                 stamp,
             ),
         )

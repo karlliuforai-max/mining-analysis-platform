@@ -7,6 +7,7 @@ const state = {
   risks: [],
   notices: [],
   documentCoordinates: [],
+  mapGeometries: [],
   reports: [],
   settings: null,
   activeTab: 'overview',
@@ -187,10 +188,11 @@ async function selectProject(projectId) {
   state.risks = [];
   state.notices = [];
   state.documentCoordinates = [];
+  state.mapGeometries = [];
   state.reports = [];
   state.mapView = null;
   renderCurrent();
-  await Promise.all([loadFiles(), loadFields(), loadResources(), loadRisks(), loadNotices(), loadDocumentCoordinates(), loadReports()]);
+  await Promise.all([loadFiles(), loadFields(), loadResources(), loadRisks(), loadNotices(), loadDocumentCoordinates(), loadMapGeometries(), loadReports()]);
   if (state.activeTab === 'map') renderMapSummary();
 }
 
@@ -243,6 +245,7 @@ async function deleteCurrentProject() {
   state.risks = [];
   state.notices = [];
   state.documentCoordinates = [];
+  state.mapGeometries = [];
   state.reports = [];
   renderCurrent();
   toast('项目已删除');
@@ -395,7 +398,7 @@ async function runAnalysis() {
   toast('DeepSeek 分析中，请稍候...', { sticky: true });
   try {
     const result = await api(`/api/projects/${state.current.id}/analysis/geology`, { method: 'POST' });
-    toast(`DeepSeek 分析完成：字段 ${result.fields}，资源量 ${result.resources}，风险 ${result.risks}`);
+    toast(`DeepSeek 分析完成：字段 ${result.fields}，资源量 ${result.resources}，风险 ${result.risks}，坐标 ${result.geometries || 0}`);
     await selectProject(state.current.id);
   } finally {
     state.analysisBusy = false;
@@ -423,6 +426,14 @@ async function loadDocumentCoordinates() {
   if (!state.current) return;
   const data = await api(`/api/projects/${state.current.id}/document-coordinates`);
   state.documentCoordinates = data.items || [];
+  if (state.activeTab === 'map') renderMapSummary();
+}
+
+async function loadMapGeometries() {
+  if (!state.current) return;
+  const data = await api(`/api/projects/${state.current.id}/map-geometries`);
+  state.mapGeometries = data.items || [];
+  state.mapView = null;
   if (state.activeTab === 'map') renderMapSummary();
 }
 
@@ -799,7 +810,41 @@ function parseCoordinateText(text, coordinateSystem = '') {
   return points;
 }
 
+function normalizedGeometryPoints(value) {
+  let data = value;
+  if (typeof data === 'string') {
+    try {
+      data = JSON.parse(data);
+    } catch {
+      data = null;
+    }
+  }
+  const points = Array.isArray(data) ? data : data?.points;
+  if (!Array.isArray(points)) return [];
+  return points.map((point, index) => ({
+    id: String(point.id || index + 1),
+    lon: Number(point.lon),
+    lat: Number(point.lat),
+    converted: Boolean(point.converted),
+    sourceFormat: point.source_format || '',
+  })).filter((point) => Number.isFinite(point.lon) && Number.isFinite(point.lat) && isLikelyLonLat(point.lon, point.lat));
+}
+
 function mapCoordinateSources() {
+  const geometrySources = state.mapGeometries.map((geometry) => ({
+    id: geometry.id,
+    sourceType: geometry.source_type || '资料',
+    name: geometry.name || state.current?.mine_name || state.current?.name || '资料坐标',
+    location: state.current?.location,
+    area: state.current?.area,
+    coordinateSystem: geometry.coordinate_system || '',
+    coordinateFormat: geometry.coordinate_format || '',
+    conversionStatus: geometry.conversion_status || '',
+    text: geometry.raw_coordinates || '',
+    normalizedCoordinates: geometry.normalized_coordinates,
+  })).filter((source) => normalizedGeometryPoints(source.normalizedCoordinates).length);
+  if (geometrySources.length) return geometrySources;
+
   const noticeSources = state.notices.map((notice) => {
     const coordMatch = (notice.raw_text || '').match(/(?:区域坐标|拐点坐标|坐标)[\s\S]{0,1200}/);
     return {
@@ -833,10 +878,12 @@ function mapCoordinateSources() {
     text: item.raw_coordinates || '',
   }));
   const seen = new Set();
-  return [...noticeSources, ...fieldSources, ...documentSources].filter((source) => {
+  return [...geometrySources, ...noticeSources, ...fieldSources, ...documentSources].filter((source) => {
     const text = String(source.text || '').trim();
-    const key = text.replace(/\s+/g, '').slice(0, 300);
-    if (!text || seen.has(key)) return false;
+    const normalizedPoints = normalizedGeometryPoints(source.normalizedCoordinates);
+    const pointKey = normalizedPoints.map((point) => `${point.lon.toFixed(8)},${point.lat.toFixed(8)}`).join('|');
+    const key = pointKey || text.replace(/\s+/g, '').slice(0, 300);
+    if ((!text && !pointKey) || seen.has(key)) return false;
     seen.add(key);
     return true;
   });
@@ -845,7 +892,9 @@ function mapCoordinateSources() {
 function mapFeatures() {
   return mapCoordinateSources().map((source) => ({
     ...source,
-    points: parseCoordinateText(source.text, source.coordinateSystem),
+    points: normalizedGeometryPoints(source.normalizedCoordinates).length
+      ? normalizedGeometryPoints(source.normalizedCoordinates)
+      : parseCoordinateText(source.text, source.coordinateSystem),
   })).filter((feature) => feature.points.length >= 1);
 }
 
@@ -985,9 +1034,16 @@ function renderMapInfo(features, view) {
   const totalPoints = features.reduce((sum, feature) => sum + feature.points.length, 0);
   const provider = MAP_TILE_PROVIDERS[state.mapLayer] || MAP_TILE_PROVIDERS.street;
   const sourceTypes = [...new Set(features.map((feature) => feature.sourceType).filter(Boolean))];
+  const conversionLabel = {
+    converted_to_wgs84: '已转换为 WGS84',
+    already_wgs84: '原始经纬度',
+    unconverted: '未完成转换',
+  }[primary.conversionStatus] || '';
   $('#mapSummary').textContent = [
     `来源：${sourceTypes.join('、')}`,
     primary.coordinateSystem ? `坐标系：${primary.coordinateSystem}` : '',
+    primary.coordinateFormat ? `格式：${primary.coordinateFormat}` : '',
+    conversionLabel,
     primary.location ? `位置：${primary.location}` : '',
     primary.area ? `面积：${primary.area}` : '',
     `中心：${view.center.lon.toFixed(6)}, ${view.center.lat.toFixed(6)}`,
