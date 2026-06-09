@@ -13,22 +13,24 @@ from typing import Callable
 from urllib.parse import parse_qs, unquote, urlparse
 
 try:
-    from .analysis import analyze_geology, analyze_notice_text, analyze_project_coordinates, extract_project_coordinate_sources
+    from .analysis import analyze_geology, analyze_notice_text
+    from .coordinate_extract import analyze_project_coordinates, extract_project_coordinate_sources
     from .coordinates import coordinate_sources_to_geometries, infer_coordinate_system
     from .db import UPLOAD_DIR, connect, init_db, new_id, now, replace_project_map_geometries, row_to_dict, rows_to_dicts
     from .errors import AppError
-    from .jobs import enqueue, get_job
+    from .jobs import cleanup_jobs, enqueue, get_job
     from .llm import test_deepseek_connection
     from .parsers import fetch_notice, is_notice_text_too_sparse, parse_document
     from .reports import generate_summary_report
     from .schema import AUCTION_NOTICE_COLUMNS
     from .settings import load_settings, save_settings
 except ImportError:
-    from analysis import analyze_geology, analyze_notice_text, analyze_project_coordinates, extract_project_coordinate_sources
+    from analysis import analyze_geology, analyze_notice_text
+    from coordinate_extract import analyze_project_coordinates, extract_project_coordinate_sources
     from coordinates import coordinate_sources_to_geometries, infer_coordinate_system
     from db import UPLOAD_DIR, connect, init_db, new_id, now, replace_project_map_geometries, row_to_dict, rows_to_dicts
     from errors import AppError
-    from jobs import enqueue, get_job
+    from jobs import cleanup_jobs, enqueue, get_job
     from llm import test_deepseek_connection
     from parsers import fetch_notice, is_notice_text_too_sparse, parse_document
     from reports import generate_summary_report
@@ -43,6 +45,11 @@ STATIC_DIR = ROOT / "app" / "static"
 MAX_JSON_BYTES = 5 * 1024 * 1024          # 5 MB
 MAX_UPLOAD_BYTES = 200 * 1024 * 1024      # 200 MB（单次 multipart 总大小）
 
+# 公告列表不需要原文/原始 HTML 路径这类重型字段，显式选列以减小响应体；详情接口仍取全部列。
+_NOTICE_LIST_COLUMNS = ", ".join(
+    ["id", "project_id", *[c for c in AUCTION_NOTICE_COLUMNS if c not in {"raw_text", "raw_html_path"}], "created_at", "updated_at"]
+)
+
 # GET /api/projects/{id}/<name> 形式的只读子集合，统一用一张表驱动，避免重复的路由分支。
 PROJECT_COLLECTIONS = {
     "files": "SELECT * FROM project_files WHERE project_id = ? ORDER BY created_at DESC",
@@ -50,7 +57,7 @@ PROJECT_COLLECTIONS = {
     "resources": "SELECT * FROM resource_items WHERE project_id = ? ORDER BY mineral_name, resource_category",
     "risks": "SELECT * FROM risks WHERE project_id = ? ORDER BY CASE level WHEN '高' THEN 1 WHEN '中' THEN 2 WHEN '低' THEN 3 ELSE 4 END, created_at DESC",
     "map-geometries": "SELECT * FROM map_geometries WHERE project_id = ? ORDER BY created_at DESC",
-    "auction-notices": "SELECT * FROM auction_notices WHERE project_id = ? ORDER BY created_at DESC",
+    "auction-notices": f"SELECT {_NOTICE_LIST_COLUMNS} FROM auction_notices WHERE project_id = ? ORDER BY created_at DESC",
     "reports": "SELECT * FROM reports WHERE project_id = ? ORDER BY generated_at DESC",
     "exploration-works": "SELECT * FROM exploration_works WHERE project_id = ? ORDER BY created_at",
     "ore-veins": "SELECT * FROM ore_veins WHERE project_id = ? ORDER BY created_at",
@@ -173,14 +180,15 @@ def _notice_source_refs(data: dict[str, object], key: str) -> list[dict[str, obj
 
 
 def _notice_field_can_update(row: object | None) -> bool:
+    # 公告回填遵循资料优先：用户手动值或资料分析(ai)值不被公告覆盖；
+    # 仅在字段为空、或字段本身就来自公告(notice)时才允许公告写入。
     if row is None:
         return True
     if not _is_blank(row["user_value"]):
         return False
     if _is_blank(row["final_value"]):
         return True
-    refs = str(row["source_refs"] or "")
-    return '"source_type": "notice"' in refs or '"source_type":"notice"' in refs
+    return row["updated_by"] == "notice"
 
 
 def upsert_notice_field(
@@ -195,7 +203,7 @@ def upsert_notice_field(
 ) -> None:
     row = conn.execute(
         """
-        SELECT id, user_value, final_value, source_refs
+        SELECT id, user_value, final_value, updated_by
         FROM extracted_fields
         WHERE project_id = ? AND module = ? AND field_key = ?
         """,
@@ -709,6 +717,7 @@ class AppHandler(BaseHTTPRequestHandler):
 
 def main() -> None:
     init_db()
+    cleanup_jobs()
     port = int(os.environ.get("MINING_PLATFORM_PORT", "8765"))
     server = ThreadingHTTPServer(("127.0.0.1", port), AppHandler)
     print(f"Mining platform running at http://127.0.0.1:{port}")

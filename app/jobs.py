@@ -60,6 +60,21 @@ def enqueue(project_id: str | None, job_type: str, func: Callable[[], dict[str, 
     return job_id
 
 
+def cleanup_jobs(keep: int = 200) -> int:
+    """只保留最近 keep 条任务记录，删除其余，防止 jobs 表无限增长。返回删除条数。"""
+    with connect() as conn:
+        deleted = conn.execute(
+            """
+            DELETE FROM jobs
+            WHERE id NOT IN (
+                SELECT id FROM jobs ORDER BY created_at DESC, id DESC LIMIT ?
+            )
+            """,
+            (keep,),
+        ).rowcount
+    return deleted or 0
+
+
 def get_job(job_id: str) -> dict[str, Any] | None:
     with connect() as conn:
         row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()

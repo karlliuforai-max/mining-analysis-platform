@@ -14,29 +14,15 @@ import re
 from typing import Any
 
 try:
-    from .analysis import (
-        collect_project_text,
-        first_match,
-        normalize_space,
-        risk_level_from_count,
-        save_project_map_geometries,
-        snippet,
-        upsert_project_coordinate_fields,
-        _project_values_from_fields,
-    )
+    from .analysis import collect_project_text, risk_level_from_count, _project_values_from_fields
+    from .coordinate_extract import save_project_map_geometries, upsert_project_coordinate_fields
     from .db import connect, new_id, now, replace_project_resources, update_project_fields, upsert_field
+    from .textutil import first_match, normalize_space, snippet
 except ImportError:
-    from analysis import (
-        collect_project_text,
-        first_match,
-        normalize_space,
-        risk_level_from_count,
-        save_project_map_geometries,
-        snippet,
-        upsert_project_coordinate_fields,
-        _project_values_from_fields,
-    )
+    from analysis import collect_project_text, risk_level_from_count, _project_values_from_fields
+    from coordinate_extract import save_project_map_geometries, upsert_project_coordinate_fields
     from db import connect, new_id, now, replace_project_resources, update_project_fields, upsert_field
+    from textutil import first_match, normalize_space, snippet
 
 
 FIELD_DEFS = [

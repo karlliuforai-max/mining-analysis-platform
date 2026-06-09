@@ -1,6 +1,6 @@
 # 矿业资料分析平台
 
-当前版本：v0.0.9
+当前版本：v0.1.0
 
 矿业资料分析平台是一个面向矿业项目资料管理、地质资料结构化抽取、矿业权公告分析和系统摘要报告生成的本地 Web 应用。一期目标是先跑通“项目建档 → 上传资料 → 解析文本 → DeepSeek AI 抽取 → 人工修正 → 摘要报告”的工作闭环。
 
@@ -116,8 +116,14 @@ python -m unittest discover -s tests -t .
 ├── app/                         # 应用代码
 │   ├── static/                  # 前端页面、样式和交互脚本
 │   ├── analysis.py              # 地质资料和公告分析流程
+│   ├── coordinate_extract.py    # 坐标抽取、打分、筛选与 AI 重析
 │   ├── coordinates.py           # 坐标解析、投影转换和地图范围筛选
+│   ├── textutil.py              # 通用文本助手（规范化、片段、AI 上下文）
 │   ├── db.py                    # SQLite 数据库结构和辅助函数
+│   ├── schema.py                # 公告字段列单一来源
+│   ├── jobs.py                  # 后台任务线程池与 jobs 表
+│   ├── errors.py                # AppError 业务错误类型
+│   ├── rules_fallback.py        # 离线规则兜底（opt-in）
 │   ├── llm.py                   # DeepSeek API 调用
 │   ├── parsers.py               # DOCX/PDF/网页解析
 │   ├── reports.py               # 摘要报告生成
@@ -133,7 +139,8 @@ python -m unittest discover -s tests -t .
 │   ├── 矿业资料分析平台开发文档-v0.0.6.md
 │   ├── 矿业资料分析平台开发文档-v0.0.7.md
 │   ├── 矿业资料分析平台开发文档-v0.0.8.md
-│   └── 矿业资料分析平台开发文档-v0.0.9.md
+│   ├── 矿业资料分析平台开发文档-v0.0.9.md
+│   └── 矿业资料分析平台开发文档-v0.1.0.md
 ├── tools/                       # 本地辅助工具
 │   └── sqlite_preview.sh
 ├── 源文件/                      # 示例资料和公告链接
@@ -155,6 +162,7 @@ python -m unittest discover -s tests -t .
 - `v0.0.7`：工程优化与加固——长任务后台化、SQLite WAL/迁移框架、错误处理与上传限制、Schema 收敛、规则兜底拆分、单元测试和前端按域拆分
 - `v0.0.8`：展示结构与字段重组——资料/公告合并为资料源、公告改拍卖信息、分析板块重排、坐标块可复制、新增探矿工作与矿脉分布板块、矿石品质扩展
 - `v0.0.9`：公告与坐标可靠性——动态公告详情补抓、公告字段回填、公告坐标后端几何、达州 CGCS2000 坐标修复、地图页 AI 重析坐标
+- `v0.1.0`：二次加固——坐标逻辑拆分为 coordinate_extract.py、文本助手收敛到 textutil.py、公告回填判断改用 updated_by、jobs 表清理、公告列表瘦身
 
 ## 后续升级方向
 

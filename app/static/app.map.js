@@ -222,18 +222,17 @@ function mapCoordinateSources() {
   })).filter((source) => normalizedGeometryPoints(source.normalizedCoordinates).length);
   if (geometrySources.length) return geometrySources;
 
-  const noticeSources = state.notices.map((notice) => {
-    const coordMatch = (notice.raw_text || '').match(/(?:区域坐标|拐点坐标|坐标)[\s\S]{0,1200}/);
-    return {
-      id: notice.id,
-      sourceType: '公告',
-      name: notice.mine_name || notice.mining_right_name || notice.title || '公告坐标',
-      location: notice.location,
-      area: notice.area,
-      coordinateSystem: '',
-      text: notice.coordinates || coordMatch?.[0] || '',
-    };
-  });
+  // 公告坐标优先使用结构化的 notice.coordinates；公告原文(raw_text)不在列表响应里，
+  // 其坐标已由后端在抓取时生成 map_geometries（上面的 geometrySources 优先）。
+  const noticeSources = state.notices.map((notice) => ({
+    id: notice.id,
+    sourceType: '公告',
+    name: notice.mine_name || notice.mining_right_name || notice.title || '公告坐标',
+    location: notice.location,
+    area: notice.area,
+    coordinateSystem: '',
+    text: notice.coordinates || '',
+  }));
   const fieldSources = state.fields
     .filter((field) => field.field_key === 'coordinates' || /拐点坐标|矿区范围|范围坐标/.test(field.field_label || ''))
     .map((field) => ({

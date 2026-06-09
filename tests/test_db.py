@@ -53,6 +53,21 @@ class DbTests(unittest.TestCase):
         self.assertEqual(row["mine_name"], "旧矿名")
         self.assertEqual(row["location"], "四川")
 
+    def test_cleanup_jobs_keeps_recent(self):
+        import jobs
+        self.db.init_db()
+        with self.db.connect() as conn:
+            for i in range(10):
+                conn.execute(
+                    "INSERT INTO jobs (id, project_id, job_type, status, created_at, updated_at) VALUES (?,?,?,?,?,?)",
+                    (f"job_{i:03d}", "p", "t", "done", f"2026-06-09T00:00:{i:02d}", "x"),
+                )
+        deleted = jobs.cleanup_jobs(keep=3)
+        with self.db.connect() as conn:
+            remaining = [r[0] for r in conn.execute("SELECT id FROM jobs ORDER BY created_at DESC")]
+        self.assertEqual(deleted, 7)
+        self.assertEqual(remaining, ["job_009", "job_008", "job_007"])
+
     def test_update_project_fields_extra_assignments(self):
         self.db.init_db()
         with self.db.connect() as conn:
