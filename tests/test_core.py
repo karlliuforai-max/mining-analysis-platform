@@ -6,7 +6,9 @@
     python -m unittest discover -s tests
 """
 
+import tempfile
 import unittest
+from pathlib import Path
 
 from . import _path  # noqa: F401 - 注入 app 到 sys.path
 
@@ -103,6 +105,27 @@ class CoordinateTests(unittest.TestCase):
     def test_dms_to_decimal(self):
         self.assertAlmostEqual(coordinates.decimal_from_dms(30, 30, 0), 30.5)
 
+    def test_explicit_colon_projected_pairs_keep_all_points(self):
+        text = (
+            "2000国家大地坐标，共21个拐点，开采标高+540～+375m。"
+            "1:3468991.95,36450796.30;2:3469029.06,36450830.07;"
+            "3:3469067.31,36450858.68;4:3469151.46,36450686.88;"
+            "5:3468977.13,36450555.64;6:3468813.55,36450658.67;"
+            "7:3468749.16,36450631.19;8:3468752.06,36450392.07;"
+            "9:3468716.76,36450382.02;10:3468710.65,36450372.30;"
+            "11:3468694.59,36450367.75;12:3468684.67,36450372.89;"
+            "13:3468627.77,36450356.69;14:3468376.08,36450378.69;"
+            "15:3468290.67,36450556.44;16:3468399.48,36450615.71;"
+            "17:3468558.93,36450687.39;18:3468718.88,36450763.89;"
+            "19:3468773.99,36450675.42;20:3468816.92,36450689.22;"
+            "21:3468893.59,36450721.64"
+        )
+        points = coordinates.parse_coordinate_text(text)
+        self.assertEqual(len(points), 21)
+        self.assertEqual(points[0]["id"], "1")
+        self.assertAlmostEqual(points[0]["lon"], 107.48295054)
+        self.assertTrue(points[0]["converted"])
+
 
 class LLMJsonTests(unittest.TestCase):
     def test_plain_json(self):
@@ -129,6 +152,80 @@ class ParserTests(unittest.TestCase):
 
     def test_html_title(self):
         self.assertEqual(parsers.html_title("<html><title>公告 标题</title></html>"), "公告 标题")
+
+    def test_sparse_notice_text_detects_shell_page(self):
+        shell = "您现在的位置： 首页 > 交易信息详情页 项目名称： 项目编号： 招标组织形式："
+        self.assertTrue(parsers.is_notice_text_too_sparse(shell))
+        self.assertFalse(parsers.is_notice_text_too_sparse("采矿权挂牌出让公告，竞买保证金 200 万元。"))
+
+    def test_fetch_notice_resolves_qh_dynamic_detail(self):
+        original_url = "https://qhdzzbfw.gov.cn/ggzy/projectDetail.html?infoid=abc&categorynum=001005001"
+        shell_html = """
+        <html><title id="title"></title><body>
+          <h1 id="mytitle"></h1><div id="categoryUl"></div>
+          <div class="info-box">项目名称： 项目编号：</div>
+        </body></html>
+        """
+        detail_json = """
+        {
+          "infoList": [{
+            "visiturl": "/jyxx/001005/001005001/20260608/abc.html",
+            "categorynum": "001005001",
+            "infoid": "abc",
+            "customtitle": "<font color='#0066FF'>[海西州·州本级]</font>青海省格尔木市采矿权挂牌出让公告",
+            "title": "青海省格尔木市采矿权挂牌出让公告",
+            "infodate": "2026-06-08"
+          }]
+        }
+        """
+        detail_html = """
+        <html><title>交易公告-详情页</title><body>
+          <div class="info xiangxiyekuang">
+            <p>青海省格尔木市采矿权挂牌出让公告</p>
+            <p>采矿权名称：青海省格尔木市格尔木南2号建筑用砂石矿。</p>
+            <p>起始价：1540万元，竞买保证金：300万元。</p>
+          </div>
+        </body></html>
+        """
+
+        class FakeResponse:
+            def __init__(self, body: str, content_type: str = "text/html; charset=utf-8"):
+                self._body = body.encode("utf-8")
+                self.headers = {"Content-Type": content_type}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+            def read(self):
+                return self._body
+
+        def fake_urlopen(request, timeout=20):
+            url = request.full_url
+            if url == original_url:
+                return FakeResponse(shell_html)
+            if url == "https://qhdzzbfw.gov.cn/qhztbjson/getDetails/abc.json":
+                return FakeResponse(detail_json, "application/json; charset=utf-8")
+            if url == "https://qhdzzbfw.gov.cn/ggzy/jyxx/001005/001005001/20260608/abc.html":
+                return FakeResponse(detail_html)
+            raise AssertionError(f"unexpected URL: {url}")
+
+        original_urlopen = parsers.urlopen
+        parsers.urlopen = fake_urlopen
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                seed = parsers.fetch_notice(original_url, Path(tmp))
+                saved_html = Path(seed["raw_html_path"]).read_text(encoding="utf-8")
+        finally:
+            parsers.urlopen = original_urlopen
+
+        self.assertEqual(seed["title"], "[海西州·州本级] 青海省格尔木市采矿权挂牌出让公告")
+        self.assertEqual(seed["publish_date"], "2026-06-08")
+        self.assertIn("采矿权名称", seed["raw_text"])
+        self.assertIn("竞买保证金", seed["raw_text"])
+        self.assertIn("xiangxiyekuang", saved_html)
 
 
 class SchemaConsistencyTests(unittest.TestCase):

@@ -828,6 +828,22 @@ td select {
   margin-top: 0;
 }
 
+.coordinate-analyze-box {
+  display: grid;
+  gap: 8px;
+  margin: 10px 0 12px;
+}
+
+.coordinate-analyze-box textarea {
+  min-height: 72px;
+  resize: vertical;
+  font-size: 12px;
+}
+
+.coordinate-analyze-box button {
+  justify-self: end;
+}
+
 .map-points {
   display: grid;
   gap: 6px;

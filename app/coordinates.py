@@ -55,7 +55,7 @@ def infer_coordinate_system(*values: Any) -> str:
     text = " ".join(str(value or "") for value in values)
     if re.search(r"WGS\s*84|经纬度|经度|纬度|东经|北纬", text, re.I):
         return "WGS84 经纬度"
-    if re.search(r"2000\s*国家大地坐标系|CGCS\s*2000|国家\s*2000|2000\s*坐标", text, re.I):
+    if re.search(r"2000\s*国家大地坐标(?:系)?|CGCS\s*2000|国家\s*2000|2000\s*坐标", text, re.I):
         return "CGCS2000"
     if re.search(r"西安\s*80|1980\s*西安|西安坐标系", text, re.I):
         return "西安80"
@@ -65,9 +65,9 @@ def infer_coordinate_system(*values: Any) -> str:
 
 
 def ellipsoid_for_coordinate_system(coordinate_system: str = "") -> tuple[float, float]:
-    if re.search(r"北京|1954|54", coordinate_system):
+    if re.search(r"北京\s*54|1954|北京坐标", coordinate_system):
         return 6_378_245.0, 1 / 298.3
-    if re.search(r"西安|1980|80", coordinate_system):
+    if re.search(r"西安\s*80|1980|西安坐标", coordinate_system):
         return 6_378_140.0, 1 / 298.257
     return 6_378_137.0, 1 / 298.257222101
 
@@ -87,7 +87,7 @@ def central_meridian_from_text(text: str = "") -> float | None:
 
 
 def central_meridian_for_zone(zone: int, coordinate_system: str = "") -> float:
-    if re.search(r"6\s*度带", coordinate_system) or zone <= 23 or re.search(r"北京|1954|54", coordinate_system):
+    if re.search(r"6\s*度带", coordinate_system) or zone <= 23 or re.search(r"北京\s*54|1954|北京坐标", coordinate_system):
         return zone * 6 - 3
     return zone * 3
 
@@ -189,6 +189,18 @@ def numeric_values(text: str) -> list[float]:
         except ValueError:
             continue
     return values
+
+
+def parse_explicit_numbered_pairs(text: str, coordinate_system: str = "") -> list[dict[str, Any]]:
+    pattern = re.compile(
+        r"(?<!\d)(\d{1,3})\s*[:：]\s*"
+        r"(-?\d+(?:\.\d+)?)\s*[,，\s]+(-?\d+(?:\.\d+)?)"
+    )
+    points: list[dict[str, Any]] = []
+    for match in pattern.finditer(str(text)):
+        point = point_from_pair(match.group(1), float(match.group(2)), float(match.group(3)), coordinate_system or text)
+        add_unique_point(points, point)
+    return sorted(points, key=lambda item: int(item.get("id") or 0))
 
 
 def normalized_point(
@@ -349,6 +361,10 @@ def parse_coordinate_text(text: str, coordinate_system: str = "") -> list[dict[s
         return []
     raw_text = str(text)
     coordinate_system = coordinate_system or infer_coordinate_system(raw_text)
+    explicit_points = parse_explicit_numbered_pairs(raw_text, coordinate_system)
+    if len(explicit_points) >= 2:
+        return filter_outlier_points(explicit_points)
+
     row_dms_points = parse_dms_point_rows(raw_text)
     if len(row_dms_points) >= 2:
         return filter_outlier_points(row_dms_points)
@@ -510,7 +526,7 @@ def coordinate_sources_to_geometries(sources: list[dict[str, Any]]) -> list[dict
         [
             {
                 "name": source.get("title") or source.get("file_name") or "资料坐标",
-                "source_type": "资料",
+                "source_type": source.get("source_type") or "资料",
                 "geometry_type": "polygon",
                 "coordinate_system": source.get("coordinate_system"),
                 "raw_coordinates": source.get("raw_coordinates"),

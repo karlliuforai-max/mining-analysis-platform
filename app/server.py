@@ -13,22 +13,24 @@ from typing import Callable
 from urllib.parse import parse_qs, unquote, urlparse
 
 try:
-    from .analysis import analyze_geology, analyze_notice_text, extract_project_coordinate_sources
-    from .db import UPLOAD_DIR, connect, init_db, new_id, now, row_to_dict, rows_to_dicts, update_project_fields
+    from .analysis import analyze_geology, analyze_notice_text, analyze_project_coordinates, extract_project_coordinate_sources
+    from .coordinates import coordinate_sources_to_geometries, infer_coordinate_system
+    from .db import UPLOAD_DIR, connect, init_db, new_id, now, replace_project_map_geometries, row_to_dict, rows_to_dicts
     from .errors import AppError
     from .jobs import enqueue, get_job
     from .llm import test_deepseek_connection
-    from .parsers import fetch_notice, parse_document
+    from .parsers import fetch_notice, is_notice_text_too_sparse, parse_document
     from .reports import generate_summary_report
     from .schema import AUCTION_NOTICE_COLUMNS
     from .settings import load_settings, save_settings
 except ImportError:
-    from analysis import analyze_geology, analyze_notice_text, extract_project_coordinate_sources
-    from db import UPLOAD_DIR, connect, init_db, new_id, now, row_to_dict, rows_to_dicts, update_project_fields
+    from analysis import analyze_geology, analyze_notice_text, analyze_project_coordinates, extract_project_coordinate_sources
+    from coordinates import coordinate_sources_to_geometries, infer_coordinate_system
+    from db import UPLOAD_DIR, connect, init_db, new_id, now, replace_project_map_geometries, row_to_dict, rows_to_dicts
     from errors import AppError
     from jobs import enqueue, get_job
     from llm import test_deepseek_connection
-    from parsers import fetch_notice, parse_document
+    from parsers import fetch_notice, is_notice_text_too_sparse, parse_document
     from reports import generate_summary_report
     from schema import AUCTION_NOTICE_COLUMNS
     from settings import load_settings, save_settings
@@ -53,6 +55,33 @@ PROJECT_COLLECTIONS = {
     "exploration-works": "SELECT * FROM exploration_works WHERE project_id = ? ORDER BY created_at",
     "ore-veins": "SELECT * FROM ore_veins WHERE project_id = ? ORDER BY created_at",
 }
+
+
+NOTICE_FIELD_DEFS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
+    ("right", "mine_name", "矿权名称", ("mine_name", "mining_right_name")),
+    ("right", "right_type", "矿权类型", ("right_type",)),
+    ("right", "right_no", "矿权编号", ("mining_right_no",)),
+    ("right", "location", "矿权位置", ("location",)),
+    ("right", "area", "矿区面积", ("area",)),
+    ("right", "mining_elevation", "采高范围", ("elevation",)),
+    ("right", "coordinates", "矿区拐点坐标", ("coordinates",)),
+    ("resource", "mineral_type", "矿种", ("mineral_type",)),
+    ("resource", "resource_summary", "保有资源量摘要", ("reserve_summary",)),
+    ("development", "mining_method", "开采方式", ("mining_method",)),
+    ("development", "production_scale", "生产规模", ("production_scale",)),
+)
+
+NOTICE_PROJECT_FIELDS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("mine_name", ("mine_name", "mining_right_name")),
+    ("mineral_type", ("mineral_type",)),
+    ("right_type", ("right_type",)),
+    ("location", ("location",)),
+    ("area", ("area",)),
+    ("resource_summary", ("reserve_summary",)),
+    ("mining_elevation", ("elevation",)),
+    ("mining_method", ("mining_method",)),
+    ("production_scale", ("production_scale",)),
+)
 
 
 def json_dumps(data: object) -> bytes:
@@ -107,24 +136,151 @@ def parse_multipart(body: bytes, content_type: str) -> tuple[dict[str, str], lis
     return fields, files
 
 
-def update_project_from_notice(conn: object, project_id: str, data: dict[str, object], stamp: str) -> None:
-    if not any(data.get(key) for key in ("mine_name", "mining_right_name", "mineral_type", "right_type", "location", "area", "elevation", "mining_method", "production_scale")):
+def _is_blank(value: object) -> bool:
+    if value is None:
+        return True
+    text = str(value).strip()
+    return text == "" or text.lower() in {"null", "none", "nan"} or text in {"未提取", "未填写", "未知"}
+
+
+def _notice_value(data: dict[str, object], keys: tuple[str, ...]) -> str | None:
+    for key in keys:
+        value = data.get(key)
+        if not _is_blank(value):
+            return str(value).strip()
+    return None
+
+
+def _notice_source_refs(data: dict[str, object], key: str) -> list[dict[str, object]]:
+    refs: list[dict[str, object]] = [{
+        "source_type": "notice",
+        "source_id": data.get("id"),
+        "url": data.get("url"),
+        "title": data.get("title"),
+    }]
+    quotes = data.get("source_quotes")
+    if isinstance(quotes, str) and quotes.strip():
+        try:
+            quotes = json.loads(quotes)
+        except json.JSONDecodeError:
+            refs[0]["quote"] = quotes[:240]
+            return refs
+    if isinstance(quotes, dict):
+        quote = quotes.get(key)
+        if quote:
+            refs[0]["quote"] = str(quote)[:240]
+    return refs
+
+
+def _notice_field_can_update(row: object | None) -> bool:
+    if row is None:
+        return True
+    if not _is_blank(row["user_value"]):
+        return False
+    if _is_blank(row["final_value"]):
+        return True
+    refs = str(row["source_refs"] or "")
+    return '"source_type": "notice"' in refs or '"source_type":"notice"' in refs
+
+
+def upsert_notice_field(
+    conn: object,
+    project_id: str,
+    module: str,
+    key: str,
+    label: str,
+    value: str,
+    data: dict[str, object],
+    stamp: str,
+) -> None:
+    row = conn.execute(
+        """
+        SELECT id, user_value, final_value, source_refs
+        FROM extracted_fields
+        WHERE project_id = ? AND module = ? AND field_key = ?
+        """,
+        (project_id, module, key),
+    ).fetchone()
+    if not _notice_field_can_update(row):
         return
-    update_project_fields(
-        conn,
-        project_id,
+
+    refs = json.dumps(_notice_source_refs(data, key), ensure_ascii=False)
+    if row is None:
+        conn.execute(
+            """
+            INSERT INTO extracted_fields (
+                id, project_id, module, field_key, field_label, ai_value, final_value,
+                confidence, source_refs, updated_by, updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, 0.62, ?, 'notice', ?)
+            """,
+            (new_id("field"), project_id, module, key, label, value, value, refs, stamp),
+        )
+    else:
+        conn.execute(
+            """
+            UPDATE extracted_fields
+            SET ai_value = ?, final_value = ?, confidence = 0.62,
+                source_refs = ?, updated_by = 'notice', updated_at = ?
+            WHERE id = ?
+            """,
+            (value, value, refs, stamp, row["id"]),
+        )
+
+
+def sync_notice_map_geometry(conn: object, project_id: str, data: dict[str, object], stamp: str) -> None:
+    coordinates = _notice_value(data, ("coordinates",))
+    if coordinates is None:
+        return
+    existing = conn.execute(
+        "SELECT source_type FROM map_geometries WHERE project_id = ?",
+        (project_id,),
+    ).fetchall()
+    if existing and any(str(row["source_type"] or "") not in {"公告", "notice", "拍卖公告"} for row in existing):
+        return
+    coordinate_system = infer_coordinate_system(coordinates) or infer_coordinate_system(data.get("raw_text"))
+    geometries = coordinate_sources_to_geometries([
         {
-            "mine_name": data.get("mine_name") or data.get("mining_right_name"),
-            "mineral_type": data.get("mineral_type"),
-            "right_type": data.get("right_type"),
-            "location": data.get("location"),
-            "area": data.get("area"),
-            "mining_elevation": data.get("elevation"),
-            "mining_method": data.get("mining_method"),
-            "production_scale": data.get("production_scale"),
-        },
-        stamp=stamp,
-    )
+            "title": data.get("mine_name") or data.get("mining_right_name") or data.get("title") or "公告坐标",
+            "source_type": "公告",
+            "coordinate_system": coordinate_system,
+            "raw_coordinates": coordinates,
+        }
+    ])
+    if geometries:
+        replace_project_map_geometries(conn, project_id, geometries)
+
+
+def update_project_from_notice(conn: object, project_id: str, data: dict[str, object], stamp: str) -> None:
+    project_values = {
+        column: _notice_value(data, keys)
+        for column, keys in NOTICE_PROJECT_FIELDS
+    }
+    if any(value is not None for value in project_values.values()):
+        assignments = [
+            f"""
+            {column} = CASE
+                WHEN {column} IS NULL OR TRIM({column}) IN ('', '未知', '未提取', '未填写', 'null', 'None')
+                THEN ? ELSE {column}
+            END
+            """
+            for column in project_values
+        ]
+        params: list[object] = list(project_values.values())
+        assignments.append("updated_at = ?")
+        params.extend((stamp, project_id))
+        conn.execute(f"UPDATE projects SET {', '.join(assignments)} WHERE id = ?", params)
+
+    for module, key, label, source_keys in NOTICE_FIELD_DEFS:
+        value = _notice_value(data, source_keys)
+        if value is None:
+            continue
+        upsert_notice_field(conn, project_id, module, key, label, value, data, stamp)
+    coordinates = _notice_value(data, ("coordinates",))
+    coordinate_system = infer_coordinate_system(coordinates) if coordinates else ""
+    if coordinate_system:
+        upsert_notice_field(conn, project_id, "right", "coordinate_system", "坐标系统", coordinate_system, data, stamp)
+    sync_notice_map_geometry(conn, project_id, data, stamp)
 
 
 def require_project(project_id: str) -> None:
@@ -136,7 +292,10 @@ def require_project(project_id: str) -> None:
 def run_notice_fetch_job(project_id: str, url: str) -> dict[str, object]:
     raw_dir = ROOT / "data" / "raw_pages" / project_id
     seed = fetch_notice(url, raw_dir)
+    if is_notice_text_too_sparse(str(seed.get("raw_text") or "")):
+        raise AppError("未抓取到有效公告正文：该网页可能是动态加载、需要登录或启用了反爬，请换用原文详情页链接。")
     data = analyze_notice_text(seed["raw_text"], seed)
+    require_project(project_id)
     notice_id = new_id("notice")
     stamp = now()
     with connect() as conn:
@@ -160,13 +319,24 @@ def run_notice_reanalyze_job(notice_id: str) -> dict[str, object]:
         if not row:
             raise AppError("公告不存在", 404)
         raw_text = str(row["raw_text"] or "").strip()
-        if not raw_text:
-            raise AppError("公告原文为空，无法重新分析")
         seed = {key: row[key] for key in ("url", "title", "publish_date", "source_site", "raw_html_path") if key in row.keys()}
+        url = str(row["url"] or "").strip()
+        if url:
+            try:
+                fetched = fetch_notice(url, ROOT / "data" / "raw_pages" / row["project_id"])
+                fetched_text = str(fetched.get("raw_text") or "").strip()
+                if fetched_text and (is_notice_text_too_sparse(raw_text) or len(fetched_text) > len(raw_text)):
+                    seed = fetched
+                    raw_text = fetched_text
+            except Exception as exc:
+                if not raw_text or is_notice_text_too_sparse(raw_text):
+                    raise AppError(f"公告重新抓取失败：{exc}") from exc
+        if not raw_text or is_notice_text_too_sparse(raw_text):
+            raise AppError("公告原文为空或过短，无法重新分析；请确认链接能打开完整公告正文。")
         data = analyze_notice_text(raw_text, seed)
         data["raw_text"] = raw_text
         stamp = now()
-        updates = {key: data.get(key) for key in AUCTION_NOTICE_COLUMNS if key not in {"url", "raw_text"}}
+        updates = {key: data.get(key) for key in AUCTION_NOTICE_COLUMNS if key != "url"}
         updates["updated_at"] = stamp
         assignments = ", ".join(f"{key} = ?" for key in updates)
         conn.execute(f"UPDATE auction_notices SET {assignments} WHERE id = ?", (*updates.values(), notice_id))
@@ -432,6 +602,14 @@ class AppHandler(BaseHTTPRequestHandler):
             project_id = segments[2]
             require_project(project_id)
             job_id = enqueue(project_id, "analysis_geology", lambda: analyze_geology(project_id))
+            return self.send_json({"job_id": job_id, "status": "pending"}, 202)
+
+        if len(segments) == 5 and segments[:2] == ["api", "projects"] and segments[3:] == ["coordinates", "analyze"]:
+            payload = self.read_json()
+            project_id = segments[2]
+            prompt = str(payload.get("prompt") or "").strip()
+            require_project(project_id)
+            job_id = enqueue(project_id, "coordinate_analyze", lambda: analyze_project_coordinates(project_id, prompt))
             return self.send_json({"job_id": job_id, "status": "pending"}, 202)
 
         if len(segments) == 5 and segments[:2] == ["api", "projects"] and segments[3:] == ["auction-notices", "fetch"]:

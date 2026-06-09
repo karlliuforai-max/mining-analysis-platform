@@ -215,6 +215,127 @@ def save_project_map_geometries(
     return len(geometries)
 
 
+def _coordinate_text_from_notice(row: Any) -> str:
+    parts: list[str] = []
+    for key in ("title", "coordinates"):
+        value = row[key] if key in row.keys() else None
+        if value:
+            parts.append(str(value))
+    raw_text = str(row["raw_text"] or "") if "raw_text" in row.keys() else ""
+    match = re.search(r"(?:拐点坐标|坐标如下|坐标表|范围坐标|拐点范围坐标)[\s\S]{0,1800}", raw_text)
+    if match:
+        parts.append(match.group(0))
+    return "\n".join(part for part in parts if part.strip())
+
+
+def collect_project_coordinate_context(project_id: str, user_hint: str = "") -> str:
+    sections: list[str] = []
+    with connect() as conn:
+        fields = conn.execute(
+            """
+            SELECT field_label, field_key, final_value, source_refs
+            FROM extracted_fields
+            WHERE project_id = ?
+              AND (field_key IN ('coordinates', 'coordinate_system')
+                   OR field_label LIKE '%坐标%' OR field_label LIKE '%矿区范围%')
+            ORDER BY updated_at DESC
+            """,
+            (project_id,),
+        ).fetchall()
+        for row in fields:
+            if row["final_value"]:
+                sections.append(f"【分析字段/{row['field_label']}】\n{row['final_value']}")
+
+        notices = conn.execute(
+            "SELECT * FROM auction_notices WHERE project_id = ? ORDER BY updated_at DESC",
+            (project_id,),
+        ).fetchall()
+        for row in notices:
+            text = _coordinate_text_from_notice(row)
+            if text.strip():
+                sections.append(f"【公告/{row['title'] or row['url']}】\n{text}")
+
+        document_sources = extract_project_coordinate_sources(project_id, conn, limit=12)
+        for source in document_sources:
+            sections.append(
+                f"【资料/{source.get('file_name') or source.get('title') or '资料坐标'}】\n"
+                f"坐标系：{source.get('coordinate_system') or '未识别'}\n{source.get('raw_coordinates') or ''}"
+            )
+
+    if user_hint.strip():
+        sections.insert(0, f"【用户提示】\n{user_hint.strip()}")
+    return "\n\n---\n\n".join(sections)
+
+
+def coordinate_analysis_prompt(project_id: str, context: str, user_hint: str = "") -> tuple[str, str]:
+    system = (
+        "你是严谨的矿业坐标解析专家。你只根据用户提供的坐标文本解析矿区范围，"
+        "不要编造坐标。输出必须是合法 JSON，不要 Markdown。"
+    )
+    user = f"""
+请单独解析项目 {project_id} 的矿区坐标，用于地图绘制。
+
+要求：
+- 只抽取真正的矿区/采矿权/探矿权/勘查区范围坐标；不要把开采标高、面积、资源量、年份、公告文号当作坐标点。
+- 如果用户提示说明坐标系、X/Y 轴顺序或带号，以用户提示优先，但仍要结合原文验证。
+- 坐标系如写“2000国家大地坐标系/CGCS2000/国家2000”，coordinate_system 填 "CGCS2000"。
+- 平面投影坐标请保留 X/Y 原始数值。X 通常为纵坐标/北坐标，Y 通常为横坐标/东坐标；如果表头为 Y X，axis_order 填 "y,x"。
+- 如果 Y 值形如 36450796.30，必须完整保留带号，不要截掉前两位。
+- raw_coordinates 必须只保留坐标表相关内容，尽量剔除标高、面积、资源量等非坐标数字。
+- 如果无法判断坐标系，不要臆造经纬度，仍返回原始 X/Y 和 raw_coordinates。
+
+必须返回 JSON 对象：
+{{
+  "coordinate_geometries": [
+    {{
+      "name": "坐标组名称，例如 采矿权范围/矿区范围",
+      "source_type": "AI坐标分析",
+      "geometry_type": "polygon|point|polyline|raw_coordinate_table",
+      "coordinate_system": "CGCS2000|2000国家大地坐标系|西安80|北京54|WGS84|其他|null",
+      "coordinate_format": "projected_xy|lonlat_decimal|lonlat_dms|mixed|unknown",
+      "axis_order": "x,y|y,x|lon,lat|lat,lon|unknown",
+      "raw_coordinates": "坐标表原文，保留点号和原始数值",
+      "points": [
+        {{
+          "id": "点号",
+          "x": "平面坐标 X/纵坐标/北坐标；非投影坐标填 null",
+          "y": "平面坐标 Y/横坐标/东坐标；非投影坐标填 null",
+          "lon": "经度；没有则 null",
+          "lat": "纬度；没有则 null"
+        }}
+      ],
+      "source_quote": "支持该坐标组的原文片段"
+    }}
+  ],
+  "note": "解析说明或需要人工确认的事项"
+}}
+
+坐标文本：
+{ai_context(context, max_chars=70000)}
+"""
+    return system, user
+
+
+def analyze_project_coordinates(project_id: str, user_hint: str = "") -> dict[str, Any]:
+    context = collect_project_coordinate_context(project_id, user_hint)
+    if not context.strip():
+        raise ValueError("项目下暂无可分析的坐标文本，请先上传资料或抓取公告。")
+    system, user = coordinate_analysis_prompt(project_id, context, user_hint)
+    result = call_deepseek_json(system, user)
+    geometries = normalize_coordinate_geometries(result.get("coordinate_geometries"))
+    geometries = select_preferred_geometries(geometries)
+    if not geometries:
+        geometries = coordinate_sources_to_geometries([{"title": "坐标文本", "source_type": "规则解析", "raw_coordinates": context}])
+    with connect() as conn:
+        replace_project_map_geometries(conn, project_id, geometries)
+    return {
+        "provider": "deepseek",
+        "geometries": len(geometries),
+        "points": sum(len((item.get("normalized_coordinates") or {}).get("points") or []) for item in geometries),
+        "note": result.get("note"),
+    }
+
+
 def risk_level_from_count(high: int, medium: int) -> str:
     if high > 0:
         return "高"
@@ -799,4 +920,3 @@ def analyze_notice_text(text: str, seed: dict[str, Any]) -> dict[str, Any]:
             data[key] = None
     data["analysis_provider"] = "deepseek"
     return data
-

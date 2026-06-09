@@ -25,6 +25,7 @@ function bindEvents() {
   $('#noticeForm').addEventListener('submit', (event) => runAction(() => fetchNotice(event)));
   $('#generateReportBtn').addEventListener('click', () => runAction(generateReport));
   $('#fitMapBtn').addEventListener('click', fitMapToData);
+  $('#analyzeCoordinatesBtn').addEventListener('click', () => runAction(analyzeCoordinates));
   $('#mapPanelToggleBtn').addEventListener('click', toggleMapPanel);
   $('#mapZoomInBtn').addEventListener('click', () => zoomMap(1));
   $('#mapZoomOutBtn').addEventListener('click', () => zoomMap(-1));

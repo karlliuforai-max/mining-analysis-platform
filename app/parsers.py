@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import shutil
 import subprocess
@@ -8,7 +9,7 @@ import zipfile
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urljoin, urlparse
 from urllib.request import Request, urlopen
 from xml.etree import ElementTree
 
@@ -259,23 +260,118 @@ def meta_content(html: str, name: str) -> str | None:
     return clean_text(match.group(1))
 
 
-def fetch_notice(url: str, raw_dir: Path) -> dict[str, Any]:
+def _fetch_html(url: str) -> tuple[str, str | None]:
     req = Request(url, headers={"User-Agent": "Mozilla/5.0"})
     with urlopen(req, timeout=20) as response:
         data = response.read()
         content_type = response.headers.get("Content-Type")
-    html = decode_html(data, content_type)
+    return decode_html(data, content_type), content_type
+
+
+def _html_text(html: str) -> str:
+    parser = TextExtractor()
+    parser.feed(html)
+    return parser.text()
+
+
+_NOTICE_CONTENT_KEYWORDS = (
+    "采矿权", "探矿权", "矿业权", "出让", "挂牌", "拍卖", "协议", "竞买", "保证金", "矿种"
+)
+
+
+def is_notice_text_too_sparse(text: str | None) -> bool:
+    compact = clean_text(text or "")
+    if len(compact) >= 300:
+        return False
+    return not any(keyword in compact for keyword in _NOTICE_CONTENT_KEYWORDS)
+
+
+def _html_fragment_text(fragment: str | None) -> str | None:
+    if not fragment:
+        return None
+    text = _html_text(fragment)
+    return text or clean_text(re.sub(r"<[^>]+>", " ", fragment))
+
+
+def _resolve_qh_project_detail(url: str, html: str) -> dict[str, str] | None:
+    """补抓青海公共资源交易动态详情页的真实公告正文。
+
+    这类页面首屏 HTML 只有 projectDetail.html 壳，正文由 projectDetail.js 根据
+    infoid 请求 /qhztbjson/getDetails/{infoid}.json 后再 load visiturl 填入。
+    """
+
+    parsed = urlparse(url)
+    if not parsed.path.endswith("/projectDetail.html"):
+        return None
+    query = parse_qs(parsed.query)
+    infoid = (query.get("infoid") or [""])[0].strip()
+    if not infoid:
+        return None
+    categorynum = (query.get("categorynum") or [""])[0].strip()
+    json_url = urljoin(url, f"/qhztbjson/getDetails/{infoid}.json")
+    try:
+        detail_json, _ = _fetch_html(json_url)
+        payload = json.loads(detail_json)
+    except Exception:  # noqa: BLE001 - 动态补抓失败时回退原始 HTML
+        return None
+    items = payload.get("infoList") if isinstance(payload, dict) else None
+    if not isinstance(items, list) or not items:
+        return None
+
+    selected = None
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        same_info = item.get("infoid") == infoid
+        same_category = not categorynum or item.get("categorynum") == categorynum
+        if same_info and same_category:
+            selected = item
+            break
+    if selected is None:
+        selected = next((item for item in items if isinstance(item, dict) and item.get("infoid") == infoid), None)
+    if selected is None and isinstance(items[0], dict):
+        selected = items[0]
+    if not isinstance(selected, dict) or not selected.get("visiturl"):
+        return None
+
+    visit_url = str(selected["visiturl"])
+    if visit_url.startswith("/"):
+        page_prefix = parsed.path.rsplit("/", 1)[0]
+        if page_prefix and not visit_url.startswith(f"{page_prefix}/"):
+            detail_url = urljoin(f"{parsed.scheme}://{parsed.netloc}", f"{page_prefix}{visit_url}")
+        else:
+            detail_url = urljoin(url, visit_url)
+    else:
+        detail_url = urljoin(url, visit_url)
+    try:
+        detail_html, _ = _fetch_html(detail_url)
+    except Exception:  # noqa: BLE001 - 动态补抓失败时回退原始 HTML
+        return None
+
+    title = _html_fragment_text(str(selected.get("customtitle") or selected.get("title") or "")) or html_title(detail_html)
+    publish_date = str(selected.get("infodate") or "").strip()
+    return {
+        "resolved_url": detail_url,
+        "html": detail_html,
+        "title": title or "",
+        "publish_date": publish_date,
+    }
+
+
+def fetch_notice(url: str, raw_dir: Path) -> dict[str, Any]:
+    html, _ = _fetch_html(url)
+    resolved = _resolve_qh_project_detail(url, html)
+    if resolved:
+        html = resolved["html"]
     raw_dir.mkdir(parents=True, exist_ok=True)
     raw_path = raw_dir / f"{hashlib.sha1(url.encode()).hexdigest()}.html"
     raw_path.write_text(html, encoding="utf-8")
-    parser = TextExtractor()
-    parser.feed(html)
     host = urlparse(url).netloc
     return {
         "url": url,
-        "title": meta_content(html, "ArticleTitle") or html_title(html),
-        "publish_date": meta_content(html, "PubDate"),
+        "title": (resolved or {}).get("title") or meta_content(html, "ArticleTitle") or html_title(html),
+        "publish_date": (resolved or {}).get("publish_date") or meta_content(html, "PubDate"),
         "source_site": host,
         "raw_html_path": str(raw_path),
-        "raw_text": parser.text(),
+        "raw_text": _html_text(html),
     }

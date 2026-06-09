@@ -190,6 +190,10 @@
               </div>
               <div class="map-panel-body">
                 <p id="mapSummary">暂无坐标数据</p>
+                <div class="coordinate-analyze-box">
+                  <textarea id="coordinatePrompt" rows="3" placeholder="坐标分析提示，例如：这是2000国家大地坐标系，表头为X Y，Y值带3度带号，开采标高不是坐标"></textarea>
+                  <button id="analyzeCoordinatesBtn" class="primary-btn compact" type="button">AI重析坐标</button>
+                </div>
                 <div id="mapPoints" class="map-points"></div>
                 <p id="mapAttribution" class="map-attribution">底图 © OpenStreetMap contributors</p>
               </div>

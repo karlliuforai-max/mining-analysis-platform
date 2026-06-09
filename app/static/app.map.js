@@ -11,13 +11,13 @@ function isLikelyProjectedXY(x, y) {
 }
 
 function ellipsoidForCoordinateSystem(coordinateSystem = '') {
-  if (/北京|1954|54/.test(coordinateSystem)) return { a: 6378245, f: 1 / 298.3 };
-  if (/西安|1980|80/.test(coordinateSystem)) return { a: 6378140, f: 1 / 298.257 };
+  if (/北京\s*54|1954|北京坐标/.test(coordinateSystem)) return { a: 6378245, f: 1 / 298.3 };
+  if (/西安\s*80|1980|西安坐标/.test(coordinateSystem)) return { a: 6378140, f: 1 / 298.257 };
   return { a: 6378137, f: 1 / 298.257222101 };
 }
 
 function centralMeridianForZone(zone, coordinateSystem = '') {
-  if (zone <= 23 || /北京|1954|54/.test(coordinateSystem)) return zone * 6 - 3;
+  if (zone <= 23 || /北京\s*54|1954|北京坐标/.test(coordinateSystem)) return zone * 6 - 3;
   return zone * 3;
 }
 
@@ -74,6 +74,17 @@ function pointFromNumberTriple(id, first, second, coordinateSystem = '') {
 function numericValues(text) {
   return Array.from(String(text).matchAll(/-?\d+(?:\.\d+)?/g), (match) => Number(match[0]))
     .filter((value) => Number.isFinite(value));
+}
+
+function parseExplicitNumberedPairs(text, coordinateSystem = '') {
+  const points = [];
+  const pattern = /(?<!\d)(\d{1,3})\s*[:：]\s*(-?\d+(?:\.\d+)?)\s*[,，\s]+(-?\d+(?:\.\d+)?)/g;
+  String(text).replace(pattern, (match, id, first, second) => {
+    const point = pointFromNumberTriple(Number(id), Number(first), Number(second), coordinateSystem || text);
+    if (point) addUniquePoint(points, point);
+    return match;
+  });
+  return points.sort((left, right) => Number(left.id) - Number(right.id));
 }
 
 function bestNumberedPointGroup(values, coordinateSystem = '') {
@@ -141,6 +152,9 @@ function parseDmsValues(text) {
 function parseCoordinateText(text, coordinateSystem = '') {
   if (!text) return [];
   const rawText = String(text);
+  const explicitPoints = parseExplicitNumberedPairs(rawText, coordinateSystem);
+  if (explicitPoints.length >= 2) return explicitPoints;
+
   const numberedRowPoints = parseNumberedCoordinateRows(rawText, coordinateSystem);
   if (numberedRowPoints.length >= 2) return numberedRowPoints;
 
@@ -518,3 +532,15 @@ function fitMapToData() {
   renderMapSummary();
 }
 
+async function analyzeCoordinates() {
+  if (!state.current) return;
+  const prompt = $('#coordinatePrompt') ? $('#coordinatePrompt').value.trim() : '';
+  toast('正在单独调用 DeepSeek 分析坐标...', { sticky: true });
+  const result = await runJob(`/api/projects/${state.current.id}/coordinates/analyze`, {
+    body: JSON.stringify({ prompt }),
+  });
+  toast(`坐标分析完成：坐标组 ${result.geometries || 0}，点 ${result.points || 0}`);
+  await Promise.all([loadFields(), loadMapGeometries()]);
+  state.mapView = null;
+  renderMapSummary();
+}
