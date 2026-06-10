@@ -1,14 +1,22 @@
+/* Claude / Anthropic 风格主题：暖米色底、陶土橙强调、衬线标题、柔和圆角。 */
 :root {
-  --bg: #eef2f4;
-  --panel: #ffffff;
-  --ink: #1f2933;
-  --muted: #657282;
-  --line: #d9e0e6;
-  --blue: #2f6fed;
-  --green: #0f766e;
-  --amber: #b7791f;
-  --red: #b42318;
-  --shadow: 0 18px 45px rgba(32, 43, 54, 0.10);
+  --bg: #f0eee6;            /* oat 暖米色背景 */
+  --panel: #faf9f5;         /* ivory 面板 */
+  --panel-raised: #ffffff;
+  --ink: #1f1e1d;
+  --muted: #75726b;
+  --line: #e3e0d5;
+  --line-strong: #d5d1c4;
+  --accent: #d97757;        /* Claude 陶土橙 */
+  --accent-strong: #bd5d3a;
+  --accent-soft: #f6e3da;
+  --green: #5a6b42;         /* olive */
+  --amber: #95642b;
+  --red: #bf4d43;
+  --dark: #262624;          /* Claude 深色面板 */
+  --dark-2: #1f1e1d;
+  --font-display: "Tiempos Text", Georgia, "Songti SC", "STSong", serif;
+  --shadow: 0 12px 32px rgba(38, 38, 36, 0.08);
 }
 
 * {
@@ -20,8 +28,16 @@ body {
   min-height: 100vh;
   color: var(--ink);
   background: var(--bg);
-  font-family: "Microsoft YaHei", "Segoe UI", Arial, sans-serif;
+  font-family: -apple-system, "PingFang SC", "Segoe UI", "Microsoft YaHei", sans-serif;
   letter-spacing: 0;
+}
+
+h1,
+h2,
+h3 {
+  font-family: var(--font-display);
+  font-weight: 600;
+  letter-spacing: 0.01em;
 }
 
 button,
@@ -34,11 +50,17 @@ textarea {
 button {
   border: 0;
   cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
 }
 
 button:disabled {
   cursor: not-allowed;
   opacity: 0.55;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
 .app-shell {
@@ -48,8 +70,8 @@ button:disabled {
 }
 
 .sidebar {
-  background: #17212b;
-  color: #f8fafc;
+  background: var(--dark);
+  color: #faf9f5;
   padding: 22px;
   display: flex;
   flex-direction: column;
@@ -67,10 +89,12 @@ button:disabled {
   height: 42px;
   display: grid;
   place-items: center;
-  border-radius: 8px;
-  background: #f5c542;
-  color: #17212b;
-  font-weight: 800;
+  border-radius: 12px;
+  background: var(--accent);
+  color: #faf9f5;
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 20px;
 }
 
 .brand h1 {
@@ -81,7 +105,7 @@ button:disabled {
 
 .brand p {
   margin: 4px 0 0;
-  color: #b9c2cc;
+  color: #b8b5ac;
   font-size: 12px;
 }
 
@@ -98,29 +122,41 @@ dialog input,
 dialog select,
 .upload-strip select {
   width: 100%;
-  border: 1px solid var(--line);
-  border-radius: 7px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
   padding: 10px 11px;
-  background: #fff;
+  background: var(--panel-raised);
   color: var(--ink);
   outline: none;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.filter-box input:focus,
+.notice-strip input:focus,
+.form-grid input:focus,
+.wide-label textarea:focus,
+dialog input:focus,
+dialog select:focus,
+.upload-strip select:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(217, 119, 87, 0.18);
 }
 
 .filter-box input {
-  border-color: rgba(255, 255, 255, 0.16);
-  background: rgba(255, 255, 255, 0.08);
-  color: #fff;
+  border-color: rgba(250, 249, 245, 0.16);
+  background: rgba(250, 249, 245, 0.08);
+  color: #faf9f5;
 }
 
 .filter-box input::placeholder {
-  color: #aab6c2;
+  color: #a3a098;
 }
 
 .primary-btn,
 .ghost-btn,
 .danger-btn {
   min-height: 38px;
-  border-radius: 7px;
+  border-radius: 8px;
   padding: 0 14px;
   display: inline-flex;
   align-items: center;
@@ -129,19 +165,32 @@ dialog select,
 }
 
 .primary-btn {
-  background: var(--blue);
+  background: var(--accent);
   color: #fff;
-  font-weight: 650;
+  font-weight: 600;
+}
+
+.primary-btn:hover:not(:disabled) {
+  background: var(--accent-strong);
 }
 
 .ghost-btn {
-  background: #edf2f7;
-  color: #213040;
+  background: transparent;
+  border: 1px solid var(--line-strong);
+  color: #40403e;
+}
+
+.ghost-btn:hover:not(:disabled) {
+  background: #eae7dc;
 }
 
 .danger-btn {
-  background: #fee4e2;
+  background: #f6e0dd;
   color: var(--red);
+}
+
+.danger-btn:hover:not(:disabled) {
+  background: #f0d0cb;
 }
 
 .compact {
@@ -158,18 +207,60 @@ dialog select,
 }
 
 .project-item {
+  position: relative;
   width: 100%;
   text-align: left;
-  color: #f8fafc;
-  background: rgba(255, 255, 255, 0.07);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  border-radius: 8px;
+  color: #faf9f5;
+  background: rgba(250, 249, 245, 0.06);
+  border: 1px solid rgba(250, 249, 245, 0.08);
+  border-radius: 10px;
   padding: 12px;
+  padding-right: 40px;
+  cursor: pointer;
+}
+
+.project-item:hover {
+  background: rgba(250, 249, 245, 0.1);
 }
 
 .project-item.active {
-  background: #24384d;
-  border-color: #5b8def;
+  background: rgba(217, 119, 87, 0.18);
+  border-color: var(--accent);
+}
+
+.project-item.dragging {
+  opacity: 0.45;
+}
+
+.project-item.drag-over {
+  border-color: var(--accent);
+  box-shadow: inset 0 2px 0 var(--accent);
+}
+
+/* 删除按钮：常态隐藏，悬停项目或聚焦按钮时显示在右上角。 */
+.project-delete {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 26px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  border-radius: 6px;
+  background: rgba(250, 249, 245, 0.1);
+  color: #d7d3c8;
+  opacity: 0;
+  transition: opacity 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+}
+
+.project-item:hover .project-delete,
+.project-delete:focus-visible {
+  opacity: 1;
+}
+
+.project-delete:hover {
+  background: var(--red);
+  color: #fff;
 }
 
 .project-item strong {
@@ -181,7 +272,7 @@ dialog select,
 .project-item span {
   display: block;
   margin-top: 6px;
-  color: #b9c2cc;
+  color: #b8b5ac;
   font-size: 12px;
 }
 
@@ -203,6 +294,7 @@ dialog select,
   color: var(--muted);
   font-size: 12px;
   margin-bottom: 4px;
+  letter-spacing: 0.04em;
 }
 
 .topbar h2 {
@@ -221,14 +313,14 @@ dialog select,
   text-align: center;
   padding: 7px 10px;
   border-radius: 999px;
-  background: #e9f5f3;
+  background: #e8ebdc;
   color: var(--green);
   font-size: 12px;
   font-weight: 700;
 }
 
 .status-badge-warning {
-  background: #fef0c7;
+  background: #f4e7cd;
   color: var(--amber);
 }
 
@@ -237,7 +329,7 @@ dialog select,
 dialog {
   background: var(--panel);
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: 14px;
   box-shadow: var(--shadow);
 }
 
@@ -262,28 +354,32 @@ dialog {
 
 .tabs {
   display: flex;
-  gap: 2px;
-  padding: 12px 14px 0;
+  gap: 6px;
+  padding: 12px 14px;
   border-bottom: 1px solid var(--line);
-  background: #fbfcfd;
+  background: #f5f3eb;
   overflow-x: auto;
 }
 
 .tab {
   min-width: 74px;
-  min-height: 38px;
-  border-radius: 7px 7px 0 0;
+  min-height: 36px;
+  border-radius: 8px;
   background: transparent;
   color: var(--muted);
-  font-weight: 650;
+  font-weight: 600;
+}
+
+.tab:hover {
+  background: #eae7dc;
+  color: var(--ink);
 }
 
 .tab.active {
-  background: #fff;
-  color: var(--blue);
-  border: 1px solid var(--line);
-  border-bottom-color: #fff;
-  transform: translateY(1px);
+  background: var(--panel-raised);
+  color: var(--ink);
+  border: 1px solid var(--line-strong);
+  box-shadow: 0 1px 3px rgba(38, 38, 36, 0.08);
 }
 
 .tab-content {
@@ -326,9 +422,9 @@ h4 {
 label {
   display: grid;
   gap: 6px;
-  color: #344054;
+  color: #40403e;
   font-size: 13px;
-  font-weight: 650;
+  font-weight: 600;
 }
 
 .wide-label {
@@ -365,13 +461,13 @@ label {
   width: 100%;
   overflow: auto;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: 10px;
 }
 
 table {
   width: 100%;
   border-collapse: collapse;
-  background: #fff;
+  background: var(--panel-raised);
   font-size: 13px;
 }
 
@@ -384,8 +480,8 @@ td {
 }
 
 th {
-  background: #f5f7f9;
-  color: #475467;
+  background: #f5f3eb;
+  color: #57544d;
   font-size: 12px;
   white-space: nowrap;
 }
@@ -395,9 +491,10 @@ td textarea,
 td select {
   width: 100%;
   min-width: 160px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--line-strong);
   border-radius: 6px;
   padding: 8px;
+  background: var(--panel-raised);
 }
 
 .analysis-field-groups {
@@ -412,7 +509,7 @@ td select {
 
 .analysis-field-group h5 {
   margin: 0;
-  color: #213040;
+  color: #40403e;
   font-size: 13px;
 }
 
@@ -432,15 +529,15 @@ td select {
   gap: 12px;
   flex-wrap: wrap;
   font-size: 13px;
-  color: #213040;
+  color: #40403e;
 }
 
 .coordinate-text {
   margin: 0;
   padding: 10px 12px;
-  background: #f3f6f8;
-  border: 1px solid #d8dee6;
-  border-radius: 8px;
+  background: #f5f3eb;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
   font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
   font-size: 12px;
   line-height: 1.5;
@@ -461,9 +558,9 @@ td select {
 .notice-item,
 .report-item {
   border: 1px solid var(--line);
-  border-radius: 8px;
-  background: #fff;
-  padding: 12px;
+  border-radius: 12px;
+  background: var(--panel-raised);
+  padding: 14px;
 }
 
 .risk-item header,
@@ -490,12 +587,19 @@ td select {
   line-height: 1.55;
 }
 
+.report-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
 .notice-summary-line {
   display: flex;
   flex-wrap: wrap;
   gap: 8px 14px;
   margin-top: 12px;
-  color: #344054;
+  color: #40403e;
   font-size: 13px;
 }
 
@@ -514,7 +618,7 @@ td select {
 
 .notice-section h4 {
   margin: 0;
-  color: #213040;
+  color: #40403e;
 }
 
 .notice-field-grid {
@@ -535,7 +639,7 @@ td select {
 }
 
 .notice-field strong {
-  color: #1f2933;
+  color: var(--ink);
   font-size: 13px;
   line-height: 1.5;
   overflow-wrap: anywhere;
@@ -543,7 +647,7 @@ td select {
 }
 
 .notice-field-empty strong {
-  color: #98a2b3;
+  color: #a3a098;
   font-weight: 500;
 }
 
@@ -581,30 +685,34 @@ td select {
 }
 
 .notice-links a {
-  color: var(--blue);
-  font-weight: 650;
+  color: var(--accent-strong);
+  font-weight: 600;
   text-decoration: none;
+}
+
+.notice-links a:hover {
+  text-decoration: underline;
 }
 
 .level {
   padding: 4px 8px;
   border-radius: 999px;
   font-size: 12px;
-  font-weight: 800;
+  font-weight: 700;
 }
 
 .level-high {
-  background: #fee4e2;
+  background: #f6e0dd;
   color: var(--red);
 }
 
 .level-mid {
-  background: #fef0c7;
+  background: #f4e7cd;
   color: var(--amber);
 }
 
 .level-low {
-  background: #e9f5f3;
+  background: #e8ebdc;
   color: var(--green);
 }
 
@@ -613,9 +721,9 @@ td select {
   min-height: 640px;
   position: relative;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: 12px;
   overflow: hidden;
-  background: #dce6e0;
+  background: #e5e3d9;
   cursor: grab;
 }
 
@@ -624,18 +732,23 @@ td select {
   user-select: none;
 }
 
+.map-shell.is-measuring {
+  cursor: crosshair;
+}
+
 .map-shell::before {
   content: "";
   position: absolute;
   inset: 0;
   background-image:
-    linear-gradient(rgba(31, 41, 51, 0.08) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(31, 41, 51, 0.08) 1px, transparent 1px);
+    linear-gradient(rgba(38, 38, 36, 0.07) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(38, 38, 36, 0.07) 1px, transparent 1px);
   background-size: 42px 42px;
 }
 
 .map-tiles,
-.map-overlay {
+.map-overlay,
+.map-measure-overlay {
   position: absolute;
   inset: 0;
 }
@@ -658,6 +771,11 @@ td select {
   pointer-events: none;
 }
 
+.map-measure-overlay {
+  z-index: 3;
+  pointer-events: none;
+}
+
 .map-controls {
   position: absolute;
   left: 18px;
@@ -666,15 +784,16 @@ td select {
   display: flex;
   align-items: flex-start;
   gap: 10px;
+  flex-wrap: wrap;
 }
 
 .map-zoom-controls {
   display: grid;
   overflow: hidden;
-  border: 1px solid rgba(23, 33, 43, 0.18);
-  border-radius: 8px;
-  background: rgba(255, 255, 255, 0.95);
-  box-shadow: 0 10px 24px rgba(23, 33, 43, 0.14);
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: rgba(250, 249, 245, 0.96);
+  box-shadow: 0 8px 20px rgba(38, 38, 36, 0.14);
 }
 
 .map-icon-btn {
@@ -683,28 +802,28 @@ td select {
   display: grid;
   place-items: center;
   background: transparent;
-  color: #17212b;
+  color: var(--ink);
   font-size: 21px;
-  font-weight: 800;
+  font-weight: 700;
   line-height: 1;
 }
 
 .map-icon-btn + .map-icon-btn {
-  border-top: 1px solid rgba(23, 33, 43, 0.14);
+  border-top: 1px solid var(--line);
 }
 
 .map-icon-btn:hover,
 .map-layer-btn:hover {
-  background: #edf2f7;
+  background: #eae7dc;
 }
 
 .map-layer-switch {
   display: flex;
   overflow: hidden;
-  border: 1px solid rgba(23, 33, 43, 0.18);
-  border-radius: 8px;
-  background: rgba(255, 255, 255, 0.95);
-  box-shadow: 0 10px 24px rgba(23, 33, 43, 0.14);
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: rgba(250, 249, 245, 0.96);
+  box-shadow: 0 8px 20px rgba(38, 38, 36, 0.14);
 }
 
 .map-layer-btn {
@@ -712,45 +831,160 @@ td select {
   height: 36px;
   padding: 0 12px;
   background: transparent;
-  color: #213040;
+  color: #40403e;
   font-size: 13px;
-  font-weight: 700;
+  font-weight: 600;
 }
 
 .map-layer-btn + .map-layer-btn {
-  border-left: 1px solid rgba(23, 33, 43, 0.14);
+  border-left: 1px solid var(--line);
 }
 
 .map-layer-btn.active {
-  background: #17212b;
+  background: var(--dark);
+  color: #faf9f5;
+}
+
+.map-toolbox {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.map-toggle-row {
+  display: grid;
+  overflow: hidden;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+}
+
+.map-toggle-row.two {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.map-toggle-row.three {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.map-tool-btn {
+  min-height: 30px;
+  padding: 0 8px;
+  background: transparent;
+  color: #40403e;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.map-tool-btn + .map-tool-btn {
+  border-left: 1px solid var(--line);
+}
+
+.map-tool-btn:hover {
+  background: #eae7dc;
+}
+
+.map-tool-btn.active {
+  background: var(--accent);
   color: #fff;
 }
 
+.map-tool-btn.subtle {
+  color: var(--muted);
+}
+
+.map-slider-row {
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  color: #40403e;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.map-slider-row input {
+  width: 100%;
+  accent-color: var(--accent);
+}
+
+.map-measure-readout {
+  min-height: 24px;
+  display: flex;
+  align-items: center;
+  padding: 0 8px;
+  border-radius: 6px;
+  background: #f5f3eb;
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.measure-line {
+  fill: none;
+  stroke: #e11d48;
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.measure-polygon {
+  fill: rgba(225, 29, 72, 0.14);
+  stroke: #e11d48;
+  stroke-width: 3;
+  stroke-linejoin: round;
+}
+
+.measure-point {
+  fill: #fff;
+  stroke: #e11d48;
+  stroke-width: 2;
+}
+
+.measure-label,
+.measure-result-label {
+  fill: #881337;
+  paint-order: stroke;
+  stroke: #fff;
+  stroke-width: 4;
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.measure-result-label {
+  font-size: 13px;
+}
+
+/* 矿区多边形配色与 app.map.js 快照绘制（drawSnapshot）中的调色板保持一致。 */
 .mine-polygon {
-  fill: rgba(47, 111, 237, 0.22);
-  stroke: #1d4ed8;
+  fill: rgba(217, 119, 87, 0.25);
+  stroke: var(--accent-strong);
   stroke-width: 3;
   stroke-linejoin: round;
 }
 
 .mine-polygon-1 {
-  fill: rgba(15, 118, 110, 0.22);
-  stroke: var(--green);
+  fill: rgba(120, 140, 93, 0.25);
+  stroke: #66794c;
 }
 
 .mine-polygon-2 {
-  fill: rgba(183, 121, 31, 0.22);
-  stroke: var(--amber);
+  fill: rgba(106, 155, 204, 0.25);
+  stroke: #4a7cab;
+}
+
+.mine-polygon-3 {
+  fill: rgba(191, 77, 67, 0.22);
+  stroke: #a83a31;
 }
 
 .mine-point {
   fill: #fff;
-  stroke: #17212b;
+  stroke: var(--dark);
   stroke-width: 2;
 }
 
 .mine-point-label {
-  fill: #17212b;
+  fill: var(--dark);
   paint-order: stroke;
   stroke: #fff;
   stroke-width: 4;
@@ -760,7 +994,7 @@ td select {
 
 .mine-name-label {
   text-anchor: middle;
-  fill: #17212b;
+  fill: var(--dark);
   paint-order: stroke;
   stroke: #fff;
   stroke-width: 5;
@@ -773,15 +1007,15 @@ td select {
   right: 18px;
   top: 18px;
   width: min(360px, calc(100% - 36px));
-  background: rgba(255, 255, 255, 0.94);
+  background: rgba(250, 249, 245, 0.96);
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: 12px;
   z-index: 3;
   max-height: calc(100% - 36px);
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);
   overflow: hidden;
-  box-shadow: 0 10px 24px rgba(23, 33, 43, 0.14);
+  box-shadow: 0 8px 20px rgba(38, 38, 36, 0.14);
 }
 
 .map-panel.collapsed {
@@ -802,14 +1036,14 @@ td select {
   min-height: 28px;
   border-radius: 6px;
   padding: 0 9px;
-  background: #edf2f7;
-  color: #213040;
+  background: #eae7dc;
+  color: #40403e;
   font-size: 12px;
-  font-weight: 700;
+  font-weight: 600;
 }
 
 .map-panel-toggle:hover {
-  background: #dfe7ef;
+  background: #dfdccd;
 }
 
 .map-panel-body {
@@ -875,7 +1109,8 @@ td select {
 
 dialog {
   width: min(520px, calc(100% - 32px));
-  padding: 20px;
+  padding: 22px;
+  border-radius: 16px;
 }
 
 #settingsDialog {
@@ -883,7 +1118,7 @@ dialog {
 }
 
 dialog::backdrop {
-  background: rgba(15, 23, 42, 0.42);
+  background: rgba(31, 30, 29, 0.5);
 }
 
 dialog h3 {
@@ -915,8 +1150,8 @@ dialog form {
 
 .settings-status div {
   border: 1px solid var(--line);
-  border-radius: 8px;
-  background: #f8fafc;
+  border-radius: 10px;
+  background: #f5f3eb;
   padding: 10px;
 }
 
@@ -965,9 +1200,9 @@ dialog form {
   right: 22px;
   bottom: 22px;
   max-width: 420px;
-  background: #17212b;
-  color: #fff;
-  border-radius: 8px;
+  background: var(--dark);
+  color: #faf9f5;
+  border-radius: 12px;
   padding: 12px 14px;
   box-shadow: var(--shadow);
   z-index: 20;

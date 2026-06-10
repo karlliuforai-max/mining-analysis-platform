@@ -12,9 +12,15 @@ const state = {
   mapGeometries: [],
   reports: [],
   settings: null,
-  activeTab: 'overview',
+  activeTab: 'source',
   mapView: null,
   mapLayer: 'street',
+  mapLabelsVisible: true,
+  mapBoundariesVisible: false,
+  mapTileOverlayOpacity: 100,
+  mapMineOpacity: 100,
+  mapMeasureMode: 'none',
+  mapMeasurePoints: [],
   mapDrag: null,
   mapLastWheelAt: 0,
   mapPanelCollapsed: true,
@@ -27,16 +33,25 @@ const DEFAULT_DEEPSEEK_BASE_URL = 'https://api.deepseek.com';
 const MAP_TILE_SIZE = 256;
 const MAP_MIN_ZOOM = 3;
 const MAP_MAX_ZOOM = 19;
+const tiandituTileUrl = (tileSet, zoom, x, y) =>
+  `/api/map-tiles/${tileSet}/${zoom}/${x}/${y}`;
 const MAP_TILE_PROVIDERS = {
   street: {
     attribution: '底图 © OpenStreetMap contributors',
     url: (zoom, x, y) => `https://tile.openstreetmap.org/${zoom}/${x}/${y}.png`,
   },
   satellite: {
+    attribution: '影像/注记 © 国家地理信息公共服务平台 天地图 GS(2024)0568号',
+    maxZoom: 18,
+    url: (zoom, x, y) => tiandituTileUrl('img_w', zoom, x, y),
+    labelUrl: (zoom, x, y) => tiandituTileUrl('cia_w', zoom, x, y),
+  },
+  satelliteIntl: {
     attribution: '影像 © Esri, Maxar, Earthstar Geographics and the GIS User Community',
     url: (zoom, x, y) => `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${zoom}/${y}/${x}`,
   },
 };
+const MAP_BOUNDARY_TILE_URL = (zoom, x, y) => tiandituTileUrl('ibo_w', zoom, x, y);
 
 async function api(path, options = {}) {
   const headers = options.body instanceof FormData ? {} : { 'Content-Type': 'application/json' };
@@ -280,4 +295,3 @@ function renderNoticeRisks(value) {
     </ul>
   `;
 }
-

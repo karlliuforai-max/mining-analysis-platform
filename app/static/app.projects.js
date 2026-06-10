@@ -12,6 +12,11 @@ async function loadProjects(selectId = null) {
   }
 }
 
+const TRASH_ICON = `<svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" focusable="false">
+  <path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"
+    d="M4 7h16M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2m2 0v12a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V7m4 4v6m4-6v6"/>
+</svg>`;
+
 function renderProjectList() {
   const keyword = $('#projectSearch').value.trim().toLowerCase();
   const list = $('#projectList');
@@ -19,13 +24,72 @@ function renderProjectList() {
     const haystack = [project.name, project.mine_name, project.mineral_type, project.location].join(' ').toLowerCase();
     return !keyword || haystack.includes(keyword);
   });
+  // 拖动排序对应未过滤的完整列表，搜索过滤态下禁用拖动以免顺序错乱。
+  const draggable = !keyword;
   list.innerHTML = projects.map((project) => `
-    <button class="project-item ${state.current?.id === project.id ? 'active' : ''}" data-project-id="${escapeHtml(project.id)}">
+    <div class="project-item ${state.current?.id === project.id ? 'active' : ''}" data-project-id="${escapeHtml(project.id)}"
+      role="button" tabindex="0" ${draggable ? 'draggable="true"' : ''}>
+      <button class="project-delete" type="button" data-delete-project="${escapeHtml(project.id)}" title="删除项目" aria-label="删除项目">${TRASH_ICON}</button>
       <strong>${escapeHtml(compact(project.name))}</strong>
       <span>${escapeHtml(compact(project.mineral_type))} · ${escapeHtml(compact(project.risk_level, '未评估'))}风险</span>
       <span>${escapeHtml(compact(project.location))}</span>
-    </button>
+    </div>
   `).join('') || '<p class="muted">暂无项目</p>';
+}
+
+// HTML5 拖放排序：基于完整 state.projects 计算新顺序并持久化到后端。
+let projectDragId = null;
+
+function clearProjectDragMarks() {
+  $$('.project-item').forEach((node) => node.classList.remove('dragging', 'drag-over'));
+}
+
+function onProjectDragStart(event) {
+  const item = event.target.closest('.project-item[draggable="true"]');
+  if (!item) return;
+  projectDragId = item.dataset.projectId;
+  event.dataTransfer.effectAllowed = 'move';
+  item.classList.add('dragging');
+}
+
+function onProjectDragOver(event) {
+  if (!projectDragId) return;
+  const item = event.target.closest('.project-item');
+  if (!item || item.dataset.projectId === projectDragId) return;
+  event.preventDefault();
+  event.dataTransfer.dropEffect = 'move';
+  $$('.project-item').forEach((node) => node.classList.toggle('drag-over', node === item));
+}
+
+function onProjectDrop(event) {
+  if (!projectDragId) return;
+  event.preventDefault();
+  const target = event.target.closest('.project-item');
+  const sourceId = projectDragId;
+  projectDragId = null;
+  clearProjectDragMarks();
+  if (!target || target.dataset.projectId === sourceId) return;
+  reorderProjects(sourceId, target.dataset.projectId);
+}
+
+function onProjectDragEnd() {
+  projectDragId = null;
+  clearProjectDragMarks();
+}
+
+async function reorderProjects(sourceId, targetId) {
+  const list = state.projects;
+  const from = list.findIndex((project) => project.id === sourceId);
+  const to = list.findIndex((project) => project.id === targetId);
+  if (from < 0 || to < 0) return;
+  const [moved] = list.splice(from, 1);
+  list.splice(to, 0, moved);
+  renderProjectList();
+  try {
+    await api('/api/projects/reorder', { method: 'POST', body: JSON.stringify({ order: list.map((project) => project.id) }) });
+  } catch (error) {
+    toast('排序保存失败，刷新后将恢复');
+  }
 }
 
 async function selectProject(projectId) {
@@ -53,14 +117,12 @@ function renderCurrent() {
     $('#projectPanel').classList.add('hidden');
     $('#currentTitle').textContent = '请选择或新建项目';
     $('#statusBadge').textContent = '未加载';
-    $('#deleteProjectBtn').disabled = true;
     return;
   }
   $('#emptyState').classList.add('hidden');
   $('#projectPanel').classList.remove('hidden');
   $('#currentTitle').textContent = state.current.name || '未命名项目';
   $('#statusBadge').textContent = compact(state.current.risk_level, '未评估');
-  $('#deleteProjectBtn').disabled = !state.current?.id;
   $$('[data-project-field]').forEach((input) => {
     input.value = state.current[input.dataset.projectField] || '';
   });
@@ -84,23 +146,25 @@ async function createProject(event) {
   await loadProjects(project.id);
 }
 
-async function deleteCurrentProject() {
-  if (!state.current?.id) return;
-  const name = state.current.name || '当前项目';
+async function deleteProject(projectId) {
+  const project = state.projects.find((item) => item.id === projectId);
+  const name = project?.name || '该项目';
   if (!confirm(`确定删除“${name}”？该项目的资料、公告分析和报告都会一起删除。`)) return;
-  await api(`/api/projects/${state.current.id}`, { method: 'DELETE' });
-  state.current = null;
-  state.files = [];
-  state.fields = [];
-  state.resources = [];
-  state.explorationWorks = [];
-  state.oreVeins = [];
-  state.risks = [];
-  state.notices = [];
-  state.documentCoordinates = [];
-  state.mapGeometries = [];
-  state.reports = [];
-  renderCurrent();
+  await api(`/api/projects/${projectId}`, { method: 'DELETE' });
+  if (state.current?.id === projectId) {
+    state.current = null;
+    state.files = [];
+    state.fields = [];
+    state.resources = [];
+    state.explorationWorks = [];
+    state.oreVeins = [];
+    state.risks = [];
+    state.notices = [];
+    state.documentCoordinates = [];
+    state.mapGeometries = [];
+    state.reports = [];
+    renderCurrent();
+  }
   toast('项目已删除');
   await loadProjects();
 }
@@ -312,6 +376,23 @@ function renderResources() {
   `).join('') || '<tr><td colspan="8" class="muted">暂无资源量数据</td></tr>';
 }
 
+function explorationCell(value) {
+  const text = String(value ?? '').trim();
+  if (!text || ['未填写', '未提取', '未知'].includes(text) || ['null', 'none', 'nan'].includes(text.toLowerCase())) return '-';
+  return text;
+}
+
+function isCoreExplorationWork(item) {
+  const text = [
+    item.work_type,
+    item.item_name,
+    item.workload,
+    item.distribution,
+    item.note,
+  ].filter(Boolean).join(' ');
+  return /测绘|测量|地质填图|地形|剖面|钻探|钻孔|坑探|槽探|探槽|刻槽|浅井|探井|硐探|平硐/i.test(text);
+}
+
 async function loadExplorationWorks() {
   if (!state.current) return;
   const data = await api(`/api/projects/${state.current.id}/exploration-works`);
@@ -322,16 +403,17 @@ async function loadExplorationWorks() {
 function renderExplorationWorks() {
   const body = $('#explorationWorksTable');
   if (!body) return;
-  body.innerHTML = state.explorationWorks.map((item) => `
+  const works = state.explorationWorks.filter(isCoreExplorationWork);
+  body.innerHTML = works.map((item) => `
     <tr>
-      <td>${escapeHtml(compact(item.work_type))}</td>
-      <td>${escapeHtml(compact(item.item_name))}</td>
-      <td>${escapeHtml(compact(item.workload))}</td>
-      <td>${escapeHtml(compact(item.hole_count))}</td>
-      <td>${escapeHtml(compact(item.distribution))}</td>
-      <td>${escapeHtml(compact(item.note))}</td>
+      <td>${escapeHtml(explorationCell(item.work_type))}</td>
+      <td>${escapeHtml(explorationCell(item.item_name))}</td>
+      <td>${escapeHtml(explorationCell(item.workload))}</td>
+      <td>${escapeHtml(explorationCell(item.hole_count))}</td>
+      <td>${escapeHtml(explorationCell(item.distribution))}</td>
+      <td>${escapeHtml(explorationCell(item.note))}</td>
     </tr>
-  `).join('') || '<tr><td colspan="6" class="muted">暂无探矿工作数据</td></tr>';
+  `).join('') || '<tr><td colspan="6" class="muted">暂无核心探矿工程数据</td></tr>';
 }
 
 async function loadOreVeins() {
@@ -409,4 +491,3 @@ function renderAnalysisBusy() {
   button.disabled = state.analysisBusy;
   button.textContent = state.analysisBusy ? 'DeepSeek分析中...' : '运行分析';
 }
-

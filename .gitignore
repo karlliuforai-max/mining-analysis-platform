@@ -5,3 +5,10 @@ __pycache__/
 .venv/
 node_modules/
 dist/
+
+# 本地示例资料，不纳入仓库
+源文件/
+
+# 工具与编辑器缓存
+.codegraph/
+.pytest_cache/

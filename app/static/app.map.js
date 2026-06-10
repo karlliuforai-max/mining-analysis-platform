@@ -338,6 +338,167 @@ function pointToScreen(point, view) {
   };
 }
 
+function screenToLonLat(point, view) {
+  const center = lonLatToWorld(view.center.lon, view.center.lat, view.zoom);
+  return worldToLonLat(
+    center.x + point.x - view.width / 2,
+    center.y + point.y - view.height / 2,
+    view.zoom,
+  );
+}
+
+function haversineDistance(left, right) {
+  const radius = 6371008.8;
+  const lat1 = (left.lat * Math.PI) / 180;
+  const lat2 = (right.lat * Math.PI) / 180;
+  const dLat = ((right.lat - left.lat) * Math.PI) / 180;
+  const dLon = ((right.lon - left.lon) * Math.PI) / 180;
+  const a = Math.sin(dLat / 2) ** 2
+    + Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLon / 2) ** 2;
+  return 2 * radius * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+function measureDistance(points) {
+  return points.slice(1).reduce((sum, point, index) => sum + haversineDistance(points[index], point), 0);
+}
+
+function measureArea(points) {
+  if (points.length < 3) return 0;
+  const radius = 6371008.8;
+  const centerLat = points.reduce((sum, point) => sum + point.lat, 0) / points.length;
+  const latScale = (Math.PI / 180) * radius;
+  const lonScale = latScale * Math.cos((centerLat * Math.PI) / 180);
+  const projected = points.map((point) => ({ x: point.lon * lonScale, y: point.lat * latScale }));
+  const area = projected.reduce((sum, point, index) => {
+    const next = projected[(index + 1) % projected.length];
+    return sum + point.x * next.y - next.x * point.y;
+  }, 0);
+  return Math.abs(area) / 2;
+}
+
+function formatDistance(meters) {
+  if (meters >= 1000) return `${(meters / 1000).toFixed(2)} km`;
+  return `${Math.round(meters)} m`;
+}
+
+function formatArea(squareMeters) {
+  if (!squareMeters) return '0 m²';
+  const hectares = squareMeters / 10000;
+  const mu = squareMeters / 666.6667;
+  if (squareMeters >= 10000) return `${hectares.toFixed(2)} 公顷 / ${mu.toFixed(1)} 亩`;
+  return `${Math.round(squareMeters)} m² / ${mu.toFixed(1)} 亩`;
+}
+
+function currentMeasureResult() {
+  const points = state.mapMeasurePoints;
+  if (state.mapMeasureMode === 'distance') {
+    return points.length >= 2 ? `距离 ${formatDistance(measureDistance(points))}` : '测距：0 m';
+  }
+  if (state.mapMeasureMode === 'area') {
+    return points.length >= 3 ? `面积 ${formatArea(measureArea(points))}` : '测面：0 m²';
+  }
+  if (points.length >= 3) return `面积 ${formatArea(measureArea(points))}`;
+  if (points.length >= 2) return `距离 ${formatDistance(measureDistance(points))}`;
+  return '未测量';
+}
+
+function renderMapMeasurement(view = state.mapView) {
+  const svg = $('#mapMeasureOverlay');
+  const readout = $('#mapMeasureReadout');
+  if (readout) readout.textContent = currentMeasureResult();
+  if (!svg) return;
+  svg.textContent = '';
+  if (!view) return;
+  svg.setAttribute('viewBox', `0 0 ${view.width} ${view.height}`);
+  const points = state.mapMeasurePoints.map((point) => ({ ...point, ...pointToScreen(point, view) }));
+  if (!points.length) return;
+  const ns = 'http://www.w3.org/2000/svg';
+  const pathPoints = points.map((point) => `${point.x},${point.y}`).join(' ');
+  if (state.mapMeasureMode === 'area' && points.length >= 3) {
+    const polygon = document.createElementNS(ns, 'polygon');
+    polygon.setAttribute('points', pathPoints);
+    polygon.setAttribute('class', 'measure-polygon');
+    svg.appendChild(polygon);
+  }
+  if (points.length >= 2) {
+    const line = document.createElementNS(ns, 'polyline');
+    line.setAttribute('points', pathPoints);
+    line.setAttribute('class', 'measure-line');
+    svg.appendChild(line);
+  }
+  points.forEach((point, index) => {
+    const circle = document.createElementNS(ns, 'circle');
+    circle.setAttribute('cx', point.x);
+    circle.setAttribute('cy', point.y);
+    circle.setAttribute('r', '4');
+    circle.setAttribute('class', 'measure-point');
+    svg.appendChild(circle);
+    const label = document.createElementNS(ns, 'text');
+    label.setAttribute('x', point.x + 7);
+    label.setAttribute('y', point.y - 7);
+    label.setAttribute('class', 'measure-label');
+    label.textContent = String(index + 1);
+    svg.appendChild(label);
+  });
+  if (points.length >= 2) {
+    const last = points[points.length - 1];
+    const result = document.createElementNS(ns, 'text');
+    result.setAttribute('x', last.x + 10);
+    result.setAttribute('y', last.y + 18);
+    result.setAttribute('class', 'measure-result-label');
+    result.textContent = currentMeasureResult();
+    svg.appendChild(result);
+  }
+}
+
+function setMapMeasureMode(mode) {
+  state.mapMeasureMode = state.mapMeasureMode === mode ? 'none' : mode;
+  state.mapMeasurePoints = [];
+  renderMapControls();
+  renderMapMeasurement();
+}
+
+function clearMapMeasurement() {
+  state.mapMeasurePoints = [];
+  renderMapMeasurement();
+}
+
+function addMapMeasurePoint(screenPoint) {
+  if (!state.mapView || state.mapMeasureMode === 'none') return;
+  state.mapMeasurePoints.push(screenToLonLat(screenPoint, state.mapView));
+  renderMapMeasurement(state.mapView);
+}
+
+function setMapOverlayToggle(key) {
+  if (key === 'labels') state.mapLabelsVisible = !state.mapLabelsVisible;
+  if (key === 'boundaries') state.mapBoundariesVisible = !state.mapBoundariesVisible;
+  renderMapControls();
+  if (ensureMapView()) renderMapSummary();
+}
+
+function setMapOpacity(kind, value) {
+  const opacity = clamp(Number(value) || 100, 0, 100);
+  if (kind === 'mine') state.mapMineOpacity = opacity;
+  if (kind === 'tileOverlay') state.mapTileOverlayOpacity = opacity;
+  renderMapControls();
+  if (ensureMapView()) renderMapSummary();
+}
+
+function createMapTileImage(src, left, top, className = 'map-base-tile') {
+  const img = document.createElement('img');
+  img.alt = '';
+  img.loading = 'lazy';
+  img.referrerPolicy = 'no-referrer';
+  img.className = className;
+  img.src = src;
+  img.style.left = `${left}px`;
+  img.style.top = `${top}px`;
+  if (className !== 'map-base-tile') {
+    img.style.opacity = String(state.mapTileOverlayOpacity / 100);
+  }
+  return img;
+}
+
 function renderMapTiles(view) {
   const layer = $('#mapTiles');
   layer.innerHTML = '';
@@ -354,13 +515,15 @@ function renderMapTiles(view) {
     for (let y = minTileY; y <= maxTileY; y += 1) {
       if (y < 0 || y >= tilesPerAxis) continue;
       const wrappedX = ((x % tilesPerAxis) + tilesPerAxis) % tilesPerAxis;
-      const img = document.createElement('img');
-      img.alt = '';
-      img.loading = 'lazy';
-      img.src = provider.url(view.zoom, wrappedX, y);
-      img.style.left = `${Math.round(x * tileSize - topLeft.x)}px`;
-      img.style.top = `${Math.round(y * tileSize - topLeft.y)}px`;
-      layer.appendChild(img);
+      const left = Math.round(x * tileSize - topLeft.x);
+      const top = Math.round(y * tileSize - topLeft.y);
+      layer.appendChild(createMapTileImage(provider.url(view.zoom, wrappedX, y), left, top));
+      if (state.mapLabelsVisible && provider.labelUrl) {
+        layer.appendChild(createMapTileImage(provider.labelUrl(view.zoom, wrappedX, y), left, top, 'map-label-tile'));
+      }
+      if (state.mapBoundariesVisible) {
+        layer.appendChild(createMapTileImage(MAP_BOUNDARY_TILE_URL(view.zoom, wrappedX, y), left, top, 'map-boundary-tile'));
+      }
     }
   }
 }
@@ -376,6 +539,7 @@ function renderMapOverlay(features, view) {
       const polygon = document.createElementNS(ns, 'polygon');
       polygon.setAttribute('points', projected.map((point) => `${point.x},${point.y}`).join(' '));
       polygon.setAttribute('class', `mine-polygon mine-polygon-${index % 4}`);
+      polygon.setAttribute('fill-opacity', String(state.mapMineOpacity / 100));
       svg.appendChild(polygon);
     }
     projected.forEach((point) => {
@@ -438,6 +602,20 @@ function renderMapControls() {
   $$('.map-layer-btn').forEach((button) => {
     button.classList.toggle('active', button.dataset.mapLayer === state.mapLayer);
   });
+  const labelsButton = $('#mapLabelsBtn');
+  const boundariesButton = $('#mapBoundariesBtn');
+  if (labelsButton) labelsButton.classList.toggle('active', state.mapLabelsVisible);
+  if (boundariesButton) boundariesButton.classList.toggle('active', state.mapBoundariesVisible);
+  $$('[data-measure-mode]').forEach((button) => {
+    button.classList.toggle('active', button.dataset.measureMode === state.mapMeasureMode);
+  });
+  const mineOpacity = $('#mapMineOpacity');
+  const tileOverlayOpacity = $('#mapTileOverlayOpacity');
+  if (mineOpacity) mineOpacity.value = String(state.mapMineOpacity);
+  if (tileOverlayOpacity) tileOverlayOpacity.value = String(state.mapTileOverlayOpacity);
+  const shell = $('.map-shell');
+  if (shell) shell.classList.toggle('is-measuring', state.mapMeasureMode !== 'none');
+  renderMapMeasurement();
 }
 
 function renderMapPanelState() {
@@ -463,6 +641,13 @@ function ensureMapView() {
 function setMapLayer(layer) {
   if (!MAP_TILE_PROVIDERS[layer]) return;
   state.mapLayer = layer;
+  const provider = MAP_TILE_PROVIDERS[state.mapLayer] || MAP_TILE_PROVIDERS.street;
+  if (state.mapView) {
+    state.mapView = {
+      ...state.mapView,
+      zoom: clamp(state.mapView.zoom, MAP_MIN_ZOOM, provider.maxZoom ?? MAP_MAX_ZOOM),
+    };
+  }
   renderMapControls();
   if (ensureMapView()) renderMapSummary();
 }
@@ -470,7 +655,8 @@ function setMapLayer(layer) {
 function zoomMap(delta, anchor = null) {
   if (!ensureMapView()) return;
   const view = state.mapView;
-  const nextZoom = clamp(view.zoom + delta, MAP_MIN_ZOOM, MAP_MAX_ZOOM);
+  const provider = MAP_TILE_PROVIDERS[state.mapLayer] || MAP_TILE_PROVIDERS.street;
+  const nextZoom = clamp(view.zoom + delta, MAP_MIN_ZOOM, provider.maxZoom ?? MAP_MAX_ZOOM);
   if (nextZoom === view.zoom) return;
 
   let center = view.center;
@@ -503,6 +689,7 @@ function renderMapSummary() {
   const coordinateSources = mapCoordinateSources();
   const tiles = $('#mapTiles');
   const overlay = $('#mapOverlay');
+  const measureOverlay = $('#mapMeasureOverlay');
   if (!features.length || !shell) {
     $('#mapSummary').textContent = coordinateSources.length
       ? `已找到 ${coordinateSources.length} 处坐标文本，但暂未识别为可直接绘制的经纬度；请确认坐标系统，或转换为 WGS84/CGCS2000 经纬度。`
@@ -511,6 +698,7 @@ function renderMapSummary() {
     $('#mapAttribution').textContent = (MAP_TILE_PROVIDERS[state.mapLayer] || MAP_TILE_PROVIDERS.street).attribution;
     if (tiles) tiles.innerHTML = '';
     if (overlay) overlay.textContent = '';
+    if (measureOverlay) measureOverlay.textContent = '';
     renderMapControls();
     renderMapPanelState();
     return;
@@ -521,6 +709,7 @@ function renderMapSummary() {
   state.mapView = { ...view, width, height };
   renderMapTiles(state.mapView);
   renderMapOverlay(features, state.mapView);
+  renderMapMeasurement(state.mapView);
   renderMapInfo(features, state.mapView);
   renderMapControls();
   renderMapPanelState();
@@ -529,6 +718,208 @@ function renderMapSummary() {
 function fitMapToData() {
   state.mapView = null;
   renderMapSummary();
+}
+
+function waitForMapTileImages(timeout = 1800) {
+  const images = $$('#mapTiles img');
+  return Promise.all(images.map((img) => {
+    if (img.complete) return Promise.resolve();
+    return new Promise((resolve) => {
+      const done = () => resolve();
+      const timer = window.setTimeout(done, timeout);
+      img.addEventListener('load', () => {
+        window.clearTimeout(timer);
+        done();
+      }, { once: true });
+      img.addEventListener('error', () => {
+        window.clearTimeout(timer);
+        done();
+      }, { once: true });
+    });
+  }));
+}
+
+function canvasPoint(point, view) {
+  return pointToScreen(point, view);
+}
+
+function drawMapFeaturesToCanvas(ctx, view) {
+  // 配色与 style.css 中 .mine-polygon / .mine-polygon-1/-2/-3 保持一致。
+  const colors = [
+    { fill: `rgba(217, 119, 87, ${0.25 * state.mapMineOpacity / 100})`, stroke: '#bd5d3a' },
+    { fill: `rgba(120, 140, 93, ${0.25 * state.mapMineOpacity / 100})`, stroke: '#66794c' },
+    { fill: `rgba(106, 155, 204, ${0.25 * state.mapMineOpacity / 100})`, stroke: '#4a7cab' },
+    { fill: `rgba(191, 77, 67, ${0.22 * state.mapMineOpacity / 100})`, stroke: '#a83a31' },
+  ];
+  ctx.save();
+  mapFeatures().forEach((feature, index) => {
+    const projected = feature.points.map((point) => ({ ...point, ...canvasPoint(point, view) }));
+    const color = colors[index % colors.length];
+    if (projected.length >= 3) {
+      ctx.beginPath();
+      projected.forEach((point, pointIndex) => {
+        if (pointIndex === 0) ctx.moveTo(point.x, point.y);
+        else ctx.lineTo(point.x, point.y);
+      });
+      ctx.closePath();
+      ctx.fillStyle = color.fill;
+      ctx.strokeStyle = color.stroke;
+      ctx.lineWidth = 3;
+      ctx.fill();
+      ctx.stroke();
+    }
+    projected.forEach((point) => {
+      ctx.beginPath();
+      ctx.arc(point.x, point.y, 5, 0, Math.PI * 2);
+      ctx.fillStyle = '#fff';
+      ctx.strokeStyle = '#262624';
+      ctx.lineWidth = 2;
+      ctx.fill();
+      ctx.stroke();
+      ctx.font = '800 12px Arial, sans-serif';
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = '#fff';
+      ctx.fillStyle = '#262624';
+      ctx.strokeText(point.id, point.x + 7, point.y - 7);
+      ctx.fillText(point.id, point.x + 7, point.y - 7);
+    });
+    if (projected.length) {
+      const center = projected.reduce((sum, point) => ({ x: sum.x + point.x, y: sum.y + point.y }), { x: 0, y: 0 });
+      center.x /= projected.length;
+      center.y /= projected.length;
+      ctx.font = '800 13px Arial, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.lineWidth = 5;
+      ctx.strokeStyle = '#fff';
+      ctx.fillStyle = '#262624';
+      ctx.strokeText(feature.name || '矿区范围', center.x, center.y);
+      ctx.fillText(feature.name || '矿区范围', center.x, center.y);
+      ctx.textAlign = 'left';
+    }
+  });
+  ctx.restore();
+}
+
+function drawMeasurementToCanvas(ctx, view) {
+  const points = state.mapMeasurePoints.map((point) => ({ ...point, ...canvasPoint(point, view) }));
+  if (!points.length) return;
+  ctx.save();
+  if (state.mapMeasureMode === 'area' && points.length >= 3) {
+    ctx.beginPath();
+    points.forEach((point, index) => {
+      if (index === 0) ctx.moveTo(point.x, point.y);
+      else ctx.lineTo(point.x, point.y);
+    });
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(225, 29, 72, 0.14)';
+    ctx.strokeStyle = '#e11d48';
+    ctx.lineWidth = 3;
+    ctx.fill();
+    ctx.stroke();
+  }
+  if (points.length >= 2) {
+    ctx.beginPath();
+    points.forEach((point, index) => {
+      if (index === 0) ctx.moveTo(point.x, point.y);
+      else ctx.lineTo(point.x, point.y);
+    });
+    ctx.strokeStyle = '#e11d48';
+    ctx.lineWidth = 3;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.stroke();
+  }
+  points.forEach((point, index) => {
+    ctx.beginPath();
+    ctx.arc(point.x, point.y, 4, 0, Math.PI * 2);
+    ctx.fillStyle = '#fff';
+    ctx.strokeStyle = '#e11d48';
+    ctx.lineWidth = 2;
+    ctx.fill();
+    ctx.stroke();
+    ctx.font = '800 12px Arial, sans-serif';
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = '#fff';
+    ctx.fillStyle = '#881337';
+    ctx.strokeText(String(index + 1), point.x + 7, point.y - 7);
+    ctx.fillText(String(index + 1), point.x + 7, point.y - 7);
+  });
+  if (points.length >= 2) {
+    const last = points[points.length - 1];
+    ctx.font = '800 13px Arial, sans-serif';
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = '#fff';
+    ctx.fillStyle = '#881337';
+    ctx.strokeText(currentMeasureResult(), last.x + 10, last.y + 18);
+    ctx.fillText(currentMeasureResult(), last.x + 10, last.y + 18);
+  }
+  ctx.restore();
+}
+
+async function captureMapSnapshot() {
+  if (!state.current) return null;
+  const originalTab = state.activeTab;
+  const restoreTab = () => {
+    if (originalTab !== state.activeTab) switchTab(originalTab);
+  };
+  if (state.activeTab !== 'map') {
+    switchTab('map');
+    await new Promise((resolve) => window.requestAnimationFrame(() => window.requestAnimationFrame(resolve)));
+  } else if (!ensureMapView()) {
+    return null;
+  }
+  await waitForMapTileImages();
+  const view = state.mapView;
+  const shell = $('.map-shell');
+  if (!view || !shell) {
+    restoreTab();
+    return null;
+  }
+  const exportScale = Math.min(1, 1200 / view.width);
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(view.width * exportScale));
+  canvas.height = Math.max(1, Math.round(view.height * exportScale));
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    restoreTab();
+    return null;
+  }
+  ctx.scale(exportScale, exportScale);
+  ctx.fillStyle = '#e5e3d9';
+  ctx.fillRect(0, 0, view.width, view.height);
+  $$('#mapTiles img').forEach((img) => {
+    if (!img.complete || !img.naturalWidth) return;
+    const left = parseFloat(img.style.left || '0');
+    const top = parseFloat(img.style.top || '0');
+    ctx.globalAlpha = Number(img.style.opacity || 1);
+    ctx.drawImage(img, left, top, MAP_TILE_SIZE, MAP_TILE_SIZE);
+  });
+  ctx.globalAlpha = 1;
+  drawMapFeaturesToCanvas(ctx, view);
+  drawMeasurementToCanvas(ctx, view);
+  const provider = MAP_TILE_PROVIDERS[state.mapLayer] || MAP_TILE_PROVIDERS.street;
+  ctx.font = '11px Arial, sans-serif';
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.88)';
+  const attribution = provider.attribution;
+  const textWidth = ctx.measureText(attribution).width + 16;
+  ctx.fillRect(10, view.height - 28, Math.min(textWidth, view.width - 20), 20);
+  ctx.fillStyle = '#57544d';
+  ctx.fillText(attribution, 18, view.height - 14);
+  let dataUrl = '';
+  try {
+    dataUrl = canvas.toDataURL('image/jpeg', 0.9);
+  } catch {
+    dataUrl = '';
+  }
+  restoreTab();
+  if (!dataUrl) return null;
+  const layerLabel = $('.map-layer-btn.active')?.textContent?.trim() || state.mapLayer;
+  return {
+    data_url: dataUrl,
+    layer: layerLabel,
+    center: `${view.center.lon.toFixed(6)}, ${view.center.lat.toFixed(6)}`,
+    attribution,
+  };
 }
 
 async function analyzeCoordinates() {

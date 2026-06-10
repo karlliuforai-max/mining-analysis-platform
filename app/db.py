@@ -40,6 +40,7 @@ MAP_GEOMETRY_EXTRA_COLUMNS = {
 PROJECT_EXTRA_COLUMNS = {
     "valid_until": "TEXT",
     "mining_elevation": "TEXT",
+    "sort_order": "INTEGER",  # 侧栏项目顺序，可拖动调整；NULL 表示未手动排序
 }
 
 RESOURCE_ITEM_EXTRA_COLUMNS = {

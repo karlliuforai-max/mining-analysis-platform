@@ -12,14 +12,28 @@ function renderReports() {
         <strong>${escapeHtml(report.title)}</strong>
         <p>${escapeHtml(report.generated_at)}</p>
       </div>
-      <a class="primary-btn compact" href="/api/reports/${escapeHtml(report.id)}/download">下载</a>
+      <div class="report-actions">
+        <a class="primary-btn compact" href="/api/reports/${escapeHtml(report.id)}/download">下载</a>
+        <button class="danger-btn compact" type="button" data-delete-report="${escapeHtml(report.id)}">删除</button>
+      </div>
     </article>
   `).join('') || '<p class="muted">暂无报告</p>';
 }
 
+async function deleteReport(reportId) {
+  if (!confirm('确定删除这份已生成报告？')) return;
+  await api(`/api/reports/${reportId}`, { method: 'DELETE' });
+  toast('报告已删除');
+  await loadReports();
+}
+
 async function generateReport() {
   if (!state.current) return;
-  const report = await api(`/api/projects/${state.current.id}/reports/summary`, { method: 'POST' });
+  const mapSnapshot = await captureMapSnapshot();
+  const report = await api(`/api/projects/${state.current.id}/reports/summary`, {
+    method: 'POST',
+    body: JSON.stringify({ map_snapshot: mapSnapshot }),
+  });
   toast('摘要已生成');
   await loadReports();
   window.open(`/api/reports/${report.id}/download`, '_blank');
@@ -45,6 +59,10 @@ function mapEventHitsControl(event) {
 
 function startMapDrag(event) {
   if (event.button !== 0 || mapEventHitsControl(event) || !ensureMapView()) return;
+  if (state.mapMeasureMode !== 'none') {
+    addMapMeasurePoint(mapEventPoint(event));
+    return;
+  }
   state.mapDrag = {
     pointerId: event.pointerId,
     lastX: event.clientX,
@@ -78,4 +96,3 @@ function handleMapWheel(event) {
   state.mapLastWheelAt = now;
   zoomMap(event.deltaY < 0 ? 1 : -1, mapEventPoint(event));
 }
-

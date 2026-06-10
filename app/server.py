@@ -10,7 +10,9 @@ import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Callable
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.error import HTTPError, URLError
+from urllib.parse import parse_qs, unquote, urlencode, urlparse
+from urllib.request import Request, urlopen
 
 try:
     from .analysis import analyze_geology, analyze_notice_text
@@ -23,7 +25,7 @@ try:
     from .parsers import fetch_notice, is_notice_text_too_sparse, parse_document
     from .reports import generate_summary_report
     from .schema import AUCTION_NOTICE_COLUMNS
-    from .settings import load_settings, save_settings
+    from .settings import load_settings, save_settings, tianditu_token
 except ImportError:
     from analysis import analyze_geology, analyze_notice_text
     from coordinate_extract import analyze_project_coordinates, extract_project_coordinate_sources
@@ -35,14 +37,20 @@ except ImportError:
     from parsers import fetch_notice, is_notice_text_too_sparse, parse_document
     from reports import generate_summary_report
     from schema import AUCTION_NOTICE_COLUMNS
-    from settings import load_settings, save_settings
+    from settings import load_settings, save_settings, tianditu_token
 
 
 ROOT = Path(__file__).resolve().parent.parent
 STATIC_DIR = ROOT / "app" / "static"
+TIANDITU_TILESETS = {"img_w", "cia_w", "ibo_w"}
+TIANDITU_MAX_ZOOM = 18
+TIANDITU_REQUEST_TIMEOUT = 8
+# 瓦片磁盘缓存：天地图瓦片不变，命中缓存可省去重复外网请求、降低延迟与配额消耗。
+TILE_CACHE_DIR = ROOT / "data" / "tile_cache"
+_TILE_EXT_BY_MIME = (("image/png", ".png"), ("image/jpeg", ".jpg"), ("image/webp", ".webp"))
 
 # 请求体上限：JSON 接口很小，文件上传放宽。防止超大请求一次性读入内存撑爆进程。
-MAX_JSON_BYTES = 5 * 1024 * 1024          # 5 MB
+MAX_JSON_BYTES = 12 * 1024 * 1024         # 12 MB（报告地图快照会随 JSON 上传）
 MAX_UPLOAD_BYTES = 200 * 1024 * 1024      # 200 MB（单次 multipart 总大小）
 
 # 公告列表不需要原文/原始 HTML 路径这类重型字段，显式选列以减小响应体；详情接口仍取全部列。
@@ -291,6 +299,76 @@ def update_project_from_notice(conn: object, project_id: str, data: dict[str, ob
     sync_notice_map_geometry(conn, project_id, data, stamp)
 
 
+def tianditu_tile_url(tile_set: str, zoom: int, x: int, y: int, token: str) -> str:
+    params = urlencode({"T": tile_set, "x": x, "y": y, "l": zoom, "tk": token})
+    return f"https://t{(x + y) % 8}.tianditu.gov.cn/DataServer?{params}"
+
+
+def _tile_cache_dir(tile_set: str, zoom: int, x: int) -> Path:
+    return TILE_CACHE_DIR / tile_set / str(zoom) / str(x)
+
+
+def read_tile_cache(tile_set: str, zoom: int, x: int, y: int) -> tuple[bytes, str] | None:
+    base = _tile_cache_dir(tile_set, zoom, x)
+    for mime, ext in _TILE_EXT_BY_MIME:
+        path = base / f"{y}{ext}"
+        if path.exists():
+            try:
+                return path.read_bytes(), mime
+            except OSError:
+                return None
+    return None
+
+
+def write_tile_cache(tile_set: str, zoom: int, x: int, y: int, data: bytes, content_type: str) -> None:
+    ext = next((ext for mime, ext in _TILE_EXT_BY_MIME if content_type.startswith(mime)), None)
+    if ext is None:
+        return  # 未知图片类型不缓存，下次仍走网络
+    base = _tile_cache_dir(tile_set, zoom, x)
+    try:
+        base.mkdir(parents=True, exist_ok=True)
+        tmp = base / f"{y}{ext}.{os.getpid()}.tmp"
+        tmp.write_bytes(data)
+        tmp.replace(base / f"{y}{ext}")  # 原子替换，避免并发写出半截文件
+    except OSError:
+        pass  # 缓存写入失败不影响本次响应
+
+
+def fetch_tianditu_tile(tile_set: str, zoom: int, x: int, y: int) -> tuple[bytes, str]:
+    if tile_set not in TIANDITU_TILESETS:
+        raise AppError("不支持的天地图瓦片类型", 404)
+    if zoom < 0 or zoom > TIANDITU_MAX_ZOOM:
+        raise AppError("天地图瓦片缩放级别超出范围", 404)
+    max_tile = 2**zoom
+    if x < 0 or x >= max_tile or y < 0 or y >= max_tile:
+        raise AppError("天地图瓦片坐标超出范围", 404)
+
+    cached = read_tile_cache(tile_set, zoom, x, y)
+    if cached is not None:
+        return cached
+
+    token = tianditu_token()
+    if not token:
+        raise AppError("天地图令牌未配置：请设置环境变量 TIANDITU_TOKEN，或在 data/settings.json 中填写 tianditu_token", 503)
+
+    request = Request(
+        tianditu_tile_url(tile_set, zoom, x, y, token),
+        headers={"User-Agent": "curl/8.7.1", "Accept": "*/*"},
+    )
+    try:
+        with urlopen(request, timeout=TIANDITU_REQUEST_TIMEOUT) as response:
+            content_type = response.headers.get_content_type() or "application/octet-stream"
+            data = response.read()
+    except HTTPError as exc:
+        raise AppError(f"天地图瓦片请求失败：HTTP {exc.code}", 502) from exc
+    except URLError as exc:
+        raise AppError(f"天地图瓦片请求失败：{exc.reason}", 502) from exc
+    if not content_type.startswith("image/") or not data:
+        raise AppError("天地图瓦片返回了非图片内容", 502)
+    write_tile_cache(tile_set, zoom, x, y, data, content_type)
+    return data, content_type
+
+
 def require_project(project_id: str) -> None:
     with connect() as conn:
         if not conn.execute("SELECT 1 FROM projects WHERE id = ?", (project_id,)).fetchone():
@@ -354,7 +432,7 @@ def run_notice_reanalyze_job(notice_id: str) -> dict[str, object]:
 
 
 class AppHandler(BaseHTTPRequestHandler):
-    server_version = "MiningPlatform/0.1"
+    server_version = "MiningPlatform/0.2"
 
     def log_message(self, fmt: str, *args: object) -> None:
         sys.stdout.write("%s - %s\n" % (self.address_string(), fmt % args))
@@ -369,6 +447,14 @@ class AppHandler(BaseHTTPRequestHandler):
 
     def send_error_json(self, message: str, status: int = 400) -> None:
         self.send_json({"error": message}, status)
+
+    def send_binary(self, data: bytes, content_type: str, status: int = 200, cache_seconds: int = 86400) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", f"public, max-age={cache_seconds}")
+        self.end_headers()
+        self.wfile.write(data)
 
     def _content_length(self) -> int:
         try:
@@ -447,9 +533,17 @@ class AppHandler(BaseHTTPRequestHandler):
         if len(segments) == 3 and segments[:2] == ["api", "jobs"]:
             job = get_job(segments[2])
             return self.send_json(job or {"error": "任务不存在"}, 200 if job else 404)
+        if len(segments) == 6 and segments[:2] == ["api", "map-tiles"]:
+            tile_set = segments[2]
+            zoom, x, y = (int(value) for value in segments[3:6])
+            data, content_type = fetch_tianditu_tile(tile_set, zoom, x, y)
+            return self.send_binary(data, content_type)
         if segments == ["api", "projects"]:
             with connect() as conn:
-                rows = conn.execute("SELECT * FROM projects ORDER BY updated_at DESC").fetchall()
+                # 手动排序的项目（sort_order 非空）置顶并按其升序；其余按更新时间倒序。
+                rows = conn.execute(
+                    "SELECT * FROM projects ORDER BY sort_order IS NULL, sort_order, updated_at DESC"
+                ).fetchall()
             return self.send_json({"items": rows_to_dicts(rows)})
         if len(segments) == 3 and segments[:2] == ["api", "projects"]:
             with connect() as conn:
@@ -519,6 +613,20 @@ class AppHandler(BaseHTTPRequestHandler):
                 )
                 row = conn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
             return self.send_json(row_to_dict(row), 201)
+
+        if segments == ["api", "projects", "reorder"]:
+            payload = self.read_json()
+            order = payload.get("order")
+            if not isinstance(order, list):
+                return self.send_error_json("缺少项目排序列表")
+            stamp = now()
+            with connect() as conn:
+                for index, project_id in enumerate(order):
+                    conn.execute(
+                        "UPDATE projects SET sort_order = ?, updated_at = updated_at WHERE id = ?",
+                        (index, str(project_id)),
+                    )
+            return self.send_json({"ok": True, "count": len(order)})
 
         if segments == ["api", "settings"]:
             payload = self.read_json()
@@ -636,7 +744,9 @@ class AppHandler(BaseHTTPRequestHandler):
             return self.send_json({"job_id": job_id, "status": "pending"}, 202)
 
         if len(segments) == 5 and segments[:2] == ["api", "projects"] and segments[3:] == ["reports", "summary"]:
-            return self.send_json(generate_summary_report(segments[2]), 201)
+            payload = self.read_json()
+            snapshot = payload.get("map_snapshot") if isinstance(payload.get("map_snapshot"), dict) else None
+            return self.send_json(generate_summary_report(segments[2], snapshot), 201)
 
         return self.send_error_json("接口不存在", 404)
 
@@ -712,15 +822,28 @@ class AppHandler(BaseHTTPRequestHandler):
                 except OSError:
                     pass
             return self.send_json({"deleted": segments[2]})
+        if len(segments) == 3 and segments[:2] == ["api", "reports"]:
+            with connect() as conn:
+                row = conn.execute("SELECT file_path FROM reports WHERE id = ?", (segments[2],)).fetchone()
+                conn.execute("DELETE FROM reports WHERE id = ?", (segments[2],))
+            if row:
+                try:
+                    Path(row["file_path"]).unlink(missing_ok=True)
+                except OSError:
+                    pass
+            return self.send_json({"deleted": segments[2]})
         return self.send_error_json("接口不存在", 404)
 
 
 def main() -> None:
     init_db()
     cleanup_jobs()
+    # 默认仅监听本机回环地址；服务器部署建议保持 127.0.0.1 并由 Nginx 反向代理对外，
+    # 若需直接对外可设 MINING_PLATFORM_HOST=0.0.0.0（务必自行加好防火墙/鉴权）。
+    host = os.environ.get("MINING_PLATFORM_HOST", "127.0.0.1")
     port = int(os.environ.get("MINING_PLATFORM_PORT", "8765"))
-    server = ThreadingHTTPServer(("127.0.0.1", port), AppHandler)
-    print(f"Mining platform running at http://127.0.0.1:{port}")
+    server = ThreadingHTTPServer((host, port), AppHandler)
+    print(f"Mining platform running at http://{host}:{port}")
     server.serve_forever()
 
 

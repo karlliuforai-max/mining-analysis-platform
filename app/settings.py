@@ -21,18 +21,25 @@ DEFAULT_SETTINGS: dict[str, Any] = {
 }
 
 
-def _load_local_settings() -> dict[str, Any]:
-    DATA_DIR.mkdir(exist_ok=True)
-    data = DEFAULT_SETTINGS.copy()
+def _read_raw_settings() -> dict[str, Any]:
+    """读取 settings.json 原始内容（含 tianditu_token 等不在 DEFAULT_SETTINGS 中的本地键）。"""
     if SETTINGS_PATH.exists():
         try:
             stored = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
             if isinstance(stored, dict):
-                for key in DEFAULT_SETTINGS:
-                    if key in stored:
-                        data[key] = stored[key]
+                return stored
         except json.JSONDecodeError:
             pass
+    return {}
+
+
+def _load_local_settings() -> dict[str, Any]:
+    DATA_DIR.mkdir(exist_ok=True)
+    data = DEFAULT_SETTINGS.copy()
+    stored = _read_raw_settings()
+    for key in DEFAULT_SETTINGS:
+        if key in stored:
+            data[key] = stored[key]
     return data
 
 
@@ -59,7 +66,8 @@ def load_settings(include_secret: bool = False) -> dict[str, Any]:
 
 def save_settings(payload: dict[str, Any]) -> dict[str, Any]:
     DATA_DIR.mkdir(exist_ok=True)
-    current = _load_local_settings()
+    # 以原始内容为基底并补全默认键，避免覆盖掉 tianditu_token 等界面之外维护的本地键。
+    current = {**DEFAULT_SETTINGS, **_read_raw_settings()}
     for key in ("deepseek_base_url", "deepseek_model"):
         value = str(payload.get(key) or "").strip()
         if value:
@@ -74,6 +82,17 @@ def save_settings(payload: dict[str, Any]) -> dict[str, Any]:
         current["deepseek_api_key"] = ""
     SETTINGS_PATH.write_text(json.dumps(current, ensure_ascii=False, indent=2), encoding="utf-8")
     return load_settings(include_secret=False)
+
+
+def tianditu_token() -> str:
+    """天地图访问令牌：优先环境变量 TIANDITU_TOKEN，其次本地 settings.json 的 tianditu_token。
+
+    该令牌仅供服务端瓦片代理使用，绝不写入对外的 /api/settings 响应。
+    """
+    env = os.environ.get("TIANDITU_TOKEN")
+    if env and env.strip():
+        return env.strip()
+    return str(_read_raw_settings().get("tianditu_token") or "").strip()
 
 
 def deepseek_config() -> dict[str, str]:

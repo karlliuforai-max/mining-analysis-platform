@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>矿业资料分析平台</title>
-  <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/style.css?v=20260610-projects-dnd">
 </head>
 <body>
   <div class="app-shell">
@@ -37,7 +37,6 @@
         <div class="topbar-actions">
           <span id="statusBadge" class="status-badge">未加载</span>
           <button id="settingsBtn" class="ghost-btn">DeepSeek设置</button>
-          <button id="deleteProjectBtn" class="danger-btn">删除项目</button>
           <button id="refreshBtn" class="ghost-btn">刷新</button>
         </div>
       </header>
@@ -49,14 +48,14 @@
 
       <section id="projectPanel" class="project-panel hidden">
         <nav class="tabs" id="tabs">
-          <button class="tab active" data-tab="overview">总览</button>
-          <button class="tab" data-tab="source">资料源</button>
+          <button class="tab active" data-tab="source">资料源</button>
+          <button class="tab" data-tab="overview">总览</button>
           <button class="tab" data-tab="analysis">分析</button>
           <button class="tab" data-tab="map">地图</button>
           <button class="tab" data-tab="reports">报告</button>
         </nav>
 
-        <div class="tab-content active" id="tab-overview">
+        <div class="tab-content" id="tab-overview">
           <div class="section-head">
             <h3>项目基础信息</h3>
             <button id="saveProjectBtn" class="primary-btn compact">保存</button>
@@ -85,7 +84,7 @@
           </section>
         </div>
 
-        <div class="tab-content" id="tab-source">
+        <div class="tab-content active" id="tab-source">
           <div class="section-head">
             <h3>资料文件</h3>
           </div>
@@ -140,7 +139,7 @@
             <h4>探矿工作</h4>
             <div class="table-wrap">
               <table>
-                <thead><tr><th>工作类型</th><th>工程名称/编号</th><th>工作量/进尺</th><th>孔数/数量</th><th>分布/网度</th><th>备注</th></tr></thead>
+                <thead><tr><th>工程类型</th><th>工程名称/编号</th><th>工作量/进尺</th><th>孔数/数量</th><th>分布/网度</th><th>备注</th></tr></thead>
                 <tbody id="explorationWorksTable"></tbody>
               </table>
             </div>
@@ -173,6 +172,7 @@
           <div class="map-shell">
             <div id="mapTiles" class="map-tiles"></div>
             <svg id="mapOverlay" class="map-overlay" aria-label="矿区范围图"></svg>
+            <svg id="mapMeasureOverlay" class="map-measure-overlay" aria-label="地图测量图"></svg>
             <div class="map-controls" aria-label="地图控制">
               <div class="map-zoom-controls">
                 <button id="mapZoomInBtn" class="map-icon-btn" type="button" title="放大" aria-label="放大">+</button>
@@ -181,14 +181,35 @@
               <div class="map-layer-switch" role="group" aria-label="底图图层">
                 <button class="map-layer-btn active" type="button" data-map-layer="street">标准</button>
                 <button class="map-layer-btn" type="button" data-map-layer="satellite">卫星</button>
+                <button class="map-layer-btn" type="button" data-map-layer="satelliteIntl">卫星(国际)</button>
               </div>
             </div>
             <div id="mapPanel" class="map-panel collapsed">
               <div class="map-panel-head">
-                <strong>坐标与矿区范围</strong>
+                <strong>地图工具</strong>
                 <button id="mapPanelToggleBtn" class="map-panel-toggle" type="button" aria-expanded="false">展开</button>
               </div>
               <div class="map-panel-body">
+                <div class="map-toolbox" aria-label="地图工具">
+                  <div class="map-toggle-row two" role="group" aria-label="叠加图层">
+                    <button id="mapLabelsBtn" class="map-tool-btn active" type="button" data-map-toggle="labels">注记</button>
+                    <button id="mapBoundariesBtn" class="map-tool-btn" type="button" data-map-toggle="boundaries">边界</button>
+                  </div>
+                  <div class="map-toggle-row three" role="group" aria-label="测量工具">
+                    <button class="map-tool-btn" type="button" data-measure-mode="distance">测距</button>
+                    <button class="map-tool-btn" type="button" data-measure-mode="area">测面</button>
+                    <button class="map-tool-btn subtle" type="button" data-clear-measure>清除</button>
+                  </div>
+                  <div class="map-slider-row">
+                    <label for="mapMineOpacity">矿区</label>
+                    <input id="mapMineOpacity" type="range" min="15" max="100" step="5" value="100">
+                  </div>
+                  <div class="map-slider-row">
+                    <label for="mapTileOverlayOpacity">叠加</label>
+                    <input id="mapTileOverlayOpacity" type="range" min="20" max="100" step="5" value="100">
+                  </div>
+                  <div id="mapMeasureReadout" class="map-measure-readout">未测量</div>
+                </div>
                 <p id="mapSummary">暂无坐标数据</p>
                 <div class="coordinate-analyze-box">
                   <textarea id="coordinatePrompt" rows="3" placeholder="坐标分析提示，例如：这是2000国家大地坐标系，表头为X Y，Y值带3度带号，开采标高不是坐标"></textarea>
@@ -274,12 +295,12 @@
 
   <div id="toast" class="toast hidden"></div>
   <!-- 前端按域拆分为多个文件，依赖共享的全局作用域，须保持以下加载顺序。 -->
-  <script src="/static/app.core.js"></script>
-  <script src="/static/app.projects.js"></script>
+  <script src="/static/app.core.js?v=20260610-projects-dnd"></script>
+  <script src="/static/app.projects.js?v=20260610-projects-dnd"></script>
   <script src="/static/app.notices.js"></script>
   <script src="/static/app.settings.js"></script>
-  <script src="/static/app.map.js"></script>
-  <script src="/static/app.reports.js"></script>
-  <script src="/static/app.main.js"></script>
+  <script src="/static/app.map.js?v=20260610-projects-dnd"></script>
+  <script src="/static/app.reports.js?v=20260610-projects-dnd"></script>
+  <script src="/static/app.main.js?v=20260610-projects-dnd"></script>
 </body>
 </html>
