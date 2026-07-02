@@ -1,10 +1,10 @@
 # 矿业资料分析平台
 
-当前版本：v0.2.0
+当前版本：v0.3.0
 
 矿业资料分析平台是一个面向矿业项目资料管理、地质资料结构化抽取、矿业权公告分析和系统摘要报告生成的本地/自托管 Web 应用。目标是跑通“项目建档 → 上传资料 → 解析文本 → DeepSeek AI 抽取 → 人工修正 → 摘要报告”的工作闭环。
 
-应用本身**只依赖 Python 标准库**（无需 `pip install`），数据全部保存在本地 `data/` 目录，适合在内网或单台服务器上自托管。
+应用**核心只依赖 Python 标准库**（无需 `pip install`），数据全部保存在本地 `data/` 目录，适合在内网或单台服务器上自托管。OCR 为可选扩展（见下），装不装都不影响核心功能。
 
 ## 运行环境
 
@@ -13,7 +13,20 @@
 - **DeepSeek API Key**：地质资料分析、公告分析需要（见“DeepSeek 配置”）
 - **天地图令牌**：地图卫星/标准底图需要（见“天地图配置”）
 
-可选：扫描版 PDF 的 OCR 暂为状态占位，不影响文本版 PDF 与 DOCX。
+### OCR（可选，扫描版 PDF / 图片）
+
+默认不启用。装了本地 OCR 后，扫描版 PDF（无文本层的页）和图片（`.jpg/.png/.bmp/.tif/.webp` 等）就能识别成文字并进入后续分析。
+
+```bash
+# 用运行 app/server.py 的同一个 Python 解释器安装
+python3 -m pip install --user -r requirements-ocr.txt
+```
+
+- 引擎为 RapidOCR（PP-OCRv4 + ONNX 运行时），模型内置于 wheel，**首次运行无需联网下载**，矿权资料不出本机。
+- 依赖 **poppler 的 `pdftoppm`**（把扫描页转成图片）；缺失时 PDF 会回退到 `pdftotext` 并标记「需OCR」。
+- **未安装时行为不变**：扫描版 PDF 与图片会被标记为「需OCR」，安装依赖后对该文件点「解析」重新处理即可。
+- 单个文档最多 OCR 前 50 页；解析改为后台任务，扫描件较大时点「解析」后状态显示「解析中」，完成后自动刷新。
+- headless Linux 服务器若缺 GUI 库，可把依赖里的 `opencv-python` 换成 `opencv-python-headless`。
 
 ## 快速启动（本地）
 
@@ -238,7 +251,7 @@ sudo nginx -t && sudo systemctl reload nginx
 
 - 项目管理：新建、查看、编辑、整体删除；**支持拖动调整项目顺序**；**删除按钮在每张项目卡片右上角（悬停显示）**
 - 新建项目仅需填写项目名称
-- PDF/DOCX 上传；DOCX 解析支持段落、表格、页眉页脚、脚注和批注；文本版 PDF 解析依赖 `pdftotext`；扫描版 PDF OCR 状态占位
+- PDF/DOCX/图片 上传；DOCX 解析支持段落、表格、页眉页脚、脚注和批注；文本版 PDF 解析依赖 `pdftotext`；扫描版 PDF 与图片可选本地 OCR（RapidOCR，逐页识别，见“运行环境 · OCR”）
 - DeepSeek AI 地质资料结构化抽取；同步抽取结构化坐标组（经纬度、度分秒、投影坐标）
 - 勘查程度增强抽取（预查/普查/详查/勘探）；矿权有效期、采高范围、矿山条件、水工环条件、选矿工艺等关键字段分组展示
 - DeepSeek AI 拍卖/挂牌/协议出让公告结构化分析；动态公告详情页补抓（兼容“页面壳 + JSON 详情”）
@@ -280,7 +293,7 @@ python -m unittest discover -s tests -t .
 │   ├── reports.py               # 摘要报告生成
 │   ├── server.py                # 轻量 Web 服务
 │   └── settings.py              # 本地设置读写（含天地图令牌）
-├── docs/                        # 需求、大纲和版本化开发文档（…-v0.2.0.md 为最新）
+├── docs/                        # 需求、大纲和版本化开发文档（…-v0.3.0.md 为最新）
 ├── tools/                       # 本地辅助工具（sqlite_preview.sh）
 ├── 源文件/                      # 本地示例资料和公告链接（已 gitignore，不在仓库中）
 ├── CHANGELOG.md                 # 更新日志
@@ -307,7 +320,7 @@ python -m unittest discover -s tests -t .
 ## 后续升级方向
 
 ### 识别与抽取
-- 接入 PaddleOCR/RapidOCR（本地）或云 OCR，补齐扫描版 PDF 识别
+- ✅ 已接入 RapidOCR（本地）补齐扫描版 PDF 与图片识别；后续可选云 OCR 提升印章/表格识别率
 - 超长文档分块送 DeepSeek 再聚合汇总，减少截断与漏抽
 - 储量表/工程量表按行列结构化抽取，降低串行文本误判
 - 字段抽取结果可溯源：直接链接到原文页/段，点击跳转核对；多次抽取投票标注置信度与冲突

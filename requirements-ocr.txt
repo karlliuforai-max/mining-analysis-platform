@@ -1,0 +1,10 @@
+# 可选：扫描版 PDF / 图片的本地 OCR 依赖（核心功能不需要）。
+# 安装：python3 -m pip install --user -r requirements-ocr.txt
+# 必须用运行 app/server.py 的同一个 Python 解释器安装。
+#
+# 选 rapidocr_onnxruntime 1.4.x：支持 Python 3.6-3.12，PP-OCRv4 模型内置于 wheel，
+# 首次运行无需联网下载模型（适合内网/离线部署）。
+# onnxruntime 1.20 起不再支持 Python 3.9，这里限制在 <1.20。
+# headless Linux 服务器若无 GUI 库，可把 opencv-python 换成 opencv-python-headless。
+rapidocr_onnxruntime==1.4.4
+onnxruntime<1.20

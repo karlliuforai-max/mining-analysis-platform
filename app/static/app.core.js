@@ -78,10 +78,10 @@ async function pollJob(jobId, { interval = 1500, timeout = 300000 } = {}) {
   }
 }
 
-// 提交一个异步任务并等待其完成，返回任务结果。
-async function runJob(path, options = {}) {
+// 提交一个异步任务并等待其完成，返回任务结果。pollOptions 透传给 pollJob（如更长的 timeout）。
+async function runJob(path, options = {}, pollOptions = {}) {
   const { job_id: jobId } = await api(path, { method: 'POST', ...options });
-  return pollJob(jobId);
+  return pollJob(jobId, pollOptions);
 }
 
 function toast(message, options = {}) {

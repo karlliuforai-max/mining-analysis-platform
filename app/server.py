@@ -7,6 +7,7 @@ import re
 import shutil
 import sys
 import traceback
+from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Callable
@@ -375,6 +376,75 @@ def require_project(project_id: str) -> None:
             raise AppError("项目不存在", 404)
 
 
+def _parse_lock_stale(updated_at: str | None, max_age_minutes: int = 30) -> bool:
+    """判断「解析中」状态是否已过期（进程可能中途被杀，锁需可被后续请求解除）。"""
+    if not updated_at:
+        return True
+    try:
+        started = datetime.fromisoformat(str(updated_at))
+    except ValueError:
+        return True
+    return datetime.now() - started > timedelta(minutes=max_age_minutes)
+
+
+def run_parse_job(file_id: str) -> dict[str, object]:
+    """后台解析单个文件：提取/OCR 文本、重建 document_pages、更新解析状态。
+
+    任何异常都会先把文件置为「解析失败」再抛出，避免文件永久卡在「解析中」。
+    """
+    try:
+        with connect() as conn:
+            file_row = conn.execute("SELECT * FROM project_files WHERE id = ?", (file_id,)).fetchone()
+            if not file_row:
+                raise AppError("文件不存在", 404)
+            result = parse_document(Path(file_row["storage_path"]), file_row["file_name"])
+            conn.execute("DELETE FROM document_pages WHERE file_id = ?", (file_id,))
+            stamp = now()
+            confidences = result.get("confidences") or []
+            for idx, page_text in enumerate(result["pages"], start=1):
+                confidence = confidences[idx - 1] if idx - 1 < len(confidences) else None
+                conn.execute(
+                    "INSERT INTO document_pages (file_id, page_number, text, ocr_confidence, created_at) VALUES (?, ?, ?, ?, ?)",
+                    (file_id, idx, page_text, confidence, stamp),
+                )
+            status = "需OCR" if result["ocr_required"] else "解析成功"
+            if result["error"]:
+                status = "解析失败"
+            conn.execute(
+                """
+                UPDATE project_files
+                SET parse_status = ?, ocr_required = ?, page_count = ?, text_hash = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    status,
+                    1 if result["ocr_required"] else 0,
+                    len(result["pages"]),
+                    result["text_hash"],
+                    stamp,
+                    file_id,
+                ),
+            )
+    except Exception:
+        with connect() as conn:
+            conn.execute(
+                "UPDATE project_files SET parse_status = ?, updated_at = ? WHERE id = ?",
+                ("解析失败", now(), file_id),
+            )
+        raise
+
+    scored = [c for c in confidences if isinstance(c, (int, float))]
+    return {
+        "status": status,
+        "pages": len(result["pages"]),
+        "error": result["error"],
+        "note": result.get("note"),
+        "ocr_used": bool(scored),
+        "ocr_pages": len(scored),
+        "avg_confidence": round(sum(scored) / len(scored), 3) if scored else None,
+    }
+
+
 def run_notice_fetch_job(project_id: str, url: str) -> dict[str, object]:
     raw_dir = ROOT / "data" / "raw_pages" / project_id
     seed = fetch_notice(url, raw_dir)
@@ -682,37 +752,20 @@ class AppHandler(BaseHTTPRequestHandler):
 
         if len(segments) == 4 and segments[:2] == ["api", "files"] and segments[3] == "parse":
             file_id = segments[2]
+            # 解析可能触发 OCR（每页 1-2 秒），改走后台任务队列，避免阻塞 HTTP 线程。
             with connect() as conn:
                 file_row = conn.execute("SELECT * FROM project_files WHERE id = ?", (file_id,)).fetchone()
                 if not file_row:
                     return self.send_error_json("文件不存在", 404)
-                result = parse_document(Path(file_row["storage_path"]), file_row["file_name"])
-                conn.execute("DELETE FROM document_pages WHERE file_id = ?", (file_id,))
-                stamp = now()
-                for idx, page_text in enumerate(result["pages"], start=1):
-                    conn.execute(
-                        "INSERT INTO document_pages (file_id, page_number, text, created_at) VALUES (?, ?, ?, ?)",
-                        (file_id, idx, page_text, stamp),
-                    )
-                status = "需OCR" if result["ocr_required"] else "解析成功"
-                if result["error"]:
-                    status = "解析失败"
+                if file_row["parse_status"] == "解析中" and not _parse_lock_stale(file_row["updated_at"]):
+                    return self.send_error_json("该文件正在解析中，请稍候", 409)
+                project_id = file_row["project_id"]
                 conn.execute(
-                    """
-                    UPDATE project_files
-                    SET parse_status = ?, ocr_required = ?, page_count = ?, text_hash = ?, updated_at = ?
-                    WHERE id = ?
-                    """,
-                    (
-                        status,
-                        1 if result["ocr_required"] else 0,
-                        len(result["pages"]),
-                        result["text_hash"],
-                        stamp,
-                        file_id,
-                    ),
+                    "UPDATE project_files SET parse_status = ?, updated_at = ? WHERE id = ?",
+                    ("解析中", now(), file_id),
                 )
-            return self.send_json({"status": status, "pages": len(result["pages"]), "error": result["error"]})
+            job_id = enqueue(project_id, "file_parse", lambda: run_parse_job(file_id))
+            return self.send_json({"job_id": job_id, "status": "pending"}, 202)
 
         if len(segments) == 5 and segments[:2] == ["api", "projects"] and segments[3:] == ["analysis", "geology"]:
             project_id = segments[2]

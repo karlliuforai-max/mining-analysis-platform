@@ -13,6 +13,17 @@ from urllib.parse import parse_qs, urljoin, urlparse
 from urllib.request import Request, urlopen
 from xml.etree import ElementTree
 
+try:
+    from . import ocr
+except ImportError:
+    import ocr
+
+
+# 单页 pdftotext 文本少于该阈值即视为「稀疏页」，交给 OCR 补识别。
+SPARSE_PAGE_CHARS = 50
+# 支持 OCR 的图片扩展名。
+IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".webp"}
+
 
 def clean_text(text: str) -> str:
     text = text.replace("\u3000", " ")
@@ -150,9 +161,16 @@ def parse_docx(path: Path) -> list[str]:
     return _chunk_text("\n".join(blocks))
 
 
-def parse_pdf(path: Path) -> tuple[list[str], bool, str | None]:
+def parse_pdf(path: Path) -> tuple[list[str], list[float | None], bool, str | None, str | None]:
+    """解析 PDF 文本；扫描页（pdftotext 文本稀疏）在 OCR 可用时逐页补识别。
+
+    返回 (pages, confidences, ocr_required, error, note)。confidences 与 pages 一一
+    对应，非 OCR 页为 None。error 只表示硬失败（无 pdftotext / 超时 / 非零退出），
+    note 是不影响成功状态的提示（如页数上限、缺 pdftoppm 已回退）。ocr_required 仅在
+    存在稀疏页且 OCR 未执行时为 True。
+    """
     if not shutil.which("pdftotext"):
-        return [], False, "未找到 pdftotext，暂无法解析 PDF 文本"
+        return [], [], False, "未找到 pdftotext，暂无法解析 PDF 文本", None
     try:
         result = subprocess.run(
             ["pdftotext", "-layout", str(path), "-"],
@@ -164,13 +182,48 @@ def parse_pdf(path: Path) -> tuple[list[str], bool, str | None]:
             timeout=60,
         )
     except subprocess.TimeoutExpired:
-        return [], False, "PDF 解析超时"
+        return [], [], False, "PDF 解析超时", None
     if result.returncode != 0:
-        return [], False, result.stderr.strip() or "PDF 解析失败"
-    text = result.stdout
-    pages = [clean_text(page) for page in text.split("\f") if clean_text(page)]
-    ocr_required = len(clean_text(text)) < 100
-    return pages, ocr_required, None
+        return [], [], False, result.stderr.strip() or "PDF 解析失败", None
+
+    # 保留空页占位，使列表下标与物理页号（1-based）严格对应，OCR 才能按页号回填。
+    raw_pages = [clean_text(page) for page in result.stdout.split("\f")]
+    if raw_pages and raw_pages[-1] == "":
+        # pdftotext 末尾常有一个由结尾换页符产生的空段，去掉以免虚增页数。
+        raw_pages.pop()
+
+    confidences: list[float | None] = [None] * len(raw_pages)
+    sparse = [i for i, page in enumerate(raw_pages) if len(page) < SPARSE_PAGE_CHARS]
+
+    ocr_required = False
+    note: str | None = None
+    if sparse and ocr.is_available():
+        target = sparse[:ocr.MAX_OCR_PAGES]
+        try:
+            ocr_map = ocr.ocr_pdf_pages(path, [i + 1 for i in target])
+            for idx in target:
+                text, conf = ocr_map.get(idx + 1, ("", None))
+                if text:
+                    raw_pages[idx] = clean_text(text)
+                    confidences[idx] = conf
+            if len(sparse) > ocr.MAX_OCR_PAGES:
+                note = f"扫描页较多，仅对前 {ocr.MAX_OCR_PAGES} 页执行了 OCR"
+        except ocr.OcrUnavailableError as exc:
+            # 已回退到 pdftotext 文本，按旧规则决定是否标记需 OCR，非硬失败。
+            ocr_required = len(clean_text(result.stdout)) < 100
+            note = str(exc)
+    elif sparse:
+        # OCR 不可用：沿用旧规则，全文过短即标记需 OCR。
+        ocr_required = len(clean_text(result.stdout)) < 100
+
+    # 丢弃 OCR 后仍为空的页，(文本, 置信度) 成对过滤。
+    pages: list[str] = []
+    kept_conf: list[float | None] = []
+    for text, conf in zip(raw_pages, confidences):
+        if text:
+            pages.append(text)
+            kept_conf.append(conf)
+    return pages, kept_conf, ocr_required, None, note
 
 
 def parse_document(path: Path, filename: str) -> dict[str, Any]:
@@ -179,22 +232,58 @@ def parse_document(path: Path, filename: str) -> dict[str, Any]:
         pages = parse_docx(path)
         return {
             "pages": pages,
+            "confidences": [None] * len(pages),
             "ocr_required": False,
             "error": None,
+            "note": None,
             "text_hash": text_hash("\n".join(pages)),
         }
     if ext == ".pdf":
-        pages, ocr_required, error = parse_pdf(path)
+        pages, confidences, ocr_required, error, note = parse_pdf(path)
         return {
             "pages": pages,
+            "confidences": confidences,
             "ocr_required": ocr_required,
             "error": error,
+            "note": note,
+            "text_hash": text_hash("\n".join(pages)),
+        }
+    if ext in IMAGE_EXTS:
+        if not ocr.is_available():
+            # OCR 未安装：标记需 OCR 而非解析失败，等安装后重新解析即可。
+            return {
+                "pages": [],
+                "confidences": [],
+                "ocr_required": True,
+                "error": None,
+                "note": None,
+                "text_hash": None,
+            }
+        text, confidence = ocr.ocr_image(path)
+        pages = _chunk_text(text)
+        if not pages:
+            return {
+                "pages": [],
+                "confidences": [],
+                "ocr_required": False,
+                "error": "图片中未识别到文字",
+                "note": None,
+                "text_hash": None,
+            }
+        return {
+            "pages": pages,
+            "confidences": [confidence] * len(pages),
+            "ocr_required": False,
+            "error": None,
+            "note": None,
             "text_hash": text_hash("\n".join(pages)),
         }
     return {
         "pages": [],
+        "confidences": [],
         "ocr_required": False,
         "error": f"暂不支持 {ext or '未知'} 文件类型",
+        "note": None,
         "text_hash": None,
     }
 

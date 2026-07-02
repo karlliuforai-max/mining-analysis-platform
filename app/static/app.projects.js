@@ -196,7 +196,7 @@ function renderFiles() {
       <td>${escapeHtml(compact(file.parse_status))}</td>
       <td>${escapeHtml(file.page_count || 0)}</td>
       <td>
-        <button class="ghost-btn compact" data-parse-file="${escapeHtml(file.id)}">解析</button>
+        <button class="ghost-btn compact" data-parse-file="${escapeHtml(file.id)}"${file.parse_status === '解析中' ? ' disabled' : ''}>解析</button>
         <button class="danger-btn compact" data-delete-file="${escapeHtml(file.id)}">删除</button>
       </td>
     </tr>
@@ -221,8 +221,25 @@ async function uploadFiles(event) {
 }
 
 async function parseFile(fileId) {
-  const result = await api(`/api/files/${fileId}/parse`, { method: 'POST' });
-  toast(result.error ? `解析失败：${result.error}` : `解析完成：${result.pages} 页/块`);
+  toast('解析中…（扫描件 OCR 可能需要几分钟）', { sticky: true });
+  await loadFiles();  // 立即刷新，让「解析中」状态上屏
+  try {
+    // 扫描件 OCR 可能耗时数分钟，轮询超时放宽到 20 分钟。
+    const result = await runJob(`/api/files/${fileId}/parse`, {}, { timeout: 1200000 });
+    if (result.error) {
+      toast(`解析失败：${result.error}`);
+    } else {
+      let msg = `解析完成：${result.pages} 页/块`;
+      if (result.ocr_used) {
+        const conf = result.avg_confidence != null ? `，平均置信度 ${result.avg_confidence}` : '';
+        msg += `（OCR ${result.ocr_pages} 页${conf}）`;
+      }
+      if (result.note) msg += `；${result.note}`;
+      toast(msg);
+    }
+  } catch (err) {
+    toast(`解析失败：${err.message}`);
+  }
   await loadFiles();
 }
 

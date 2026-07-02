@@ -58,6 +58,8 @@ _ENSURE_COLUMNS: dict[str, dict[str, str]] = {
     "map_geometries": MAP_GEOMETRY_EXTRA_COLUMNS,
     "projects": PROJECT_EXTRA_COLUMNS,
     "resource_items": RESOURCE_ITEM_EXTRA_COLUMNS,
+    # OCR 置信度列：字段已在 document_pages 基线中，这里为早于该列的旧库补上。
+    "document_pages": {"ocr_confidence": "REAL"},
 }
 
 # 外键列索引：列表/详情查询都按 project_id / file_id 过滤，没有索引会全表扫描。
